@@ -1,6 +1,7 @@
 package org.treeWare.elasticsearch.operator
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient
+import co.elastic.clients.elasticsearch._types.ElasticsearchException
 import co.elastic.clients.elasticsearch.core.BulkRequest
 import co.elastic.clients.elasticsearch.core.BulkResponse
 import co.elastic.clients.elasticsearch.core.bulk.BulkOperation
@@ -16,6 +17,7 @@ import org.treeWare.model.core.EntityModel
 import org.treeWare.model.operator.ElementModelError
 import org.treeWare.model.operator.ErrorCode
 import org.treeWare.model.operator.Response
+import java.io.IOException
 
 private val logger = logging()
 private val sourceMapper = ObjectMapper()
@@ -37,7 +39,11 @@ private val sourceMapper = ObjectMapper()
  * item statuses, [ErrorCode.SERVER_ERROR] if any item has a 5xx status (items
  * fail independently, so 4xx and 5xx can mix in one response). There is no
  * commit/rollback analog: successful items stay indexed even when others fail.
- * - Transport-level failures are logged and rethrown (same as [createIndices]).
+ * - Request-level failures are returned, not thrown: an [ElasticsearchException]
+ * maps by its HTTP status (4xx → [ErrorCode.CLIENT_ERROR], 5xx →
+ * [ErrorCode.SERVER_ERROR]) and a transport [IOException] maps to
+ * [ErrorCode.SERVER_ERROR]. This differs from MySQL `set`, where connection
+ * failures propagate as exceptions.
  *
  * @param model The set-model (with `set` aux values) to be stored in Elasticsearch.
  * @param client Elasticsearch client used to issue the bulk request.
@@ -59,9 +65,15 @@ fun set(
     try {
         val bulkResponse = client.bulk(bulkRequest)
         return toSetResponse(ordered, bulkResponse)
-    } catch (e: Exception) {
+    } catch (e: ElasticsearchException) {
+        val status = e.status()
+        logger.error { "Bulk request failed with status $status" }
+        val reason = e.error()?.reason()?.takeIf { it.isNotBlank() } ?: "status $status"
+        return bulkRequestError(status, reason)
+    } catch (e: IOException) {
         logger.error { "Exception for bulk request with ${ordered.size} operations" }
-        throw e
+        val reason = e.message?.takeIf { it.isNotBlank() } ?: "transport error"
+        return bulkRequestError(null, reason)
     }
 }
 
@@ -114,9 +126,23 @@ private fun toSetResponse(operations: List<DocumentOperation>, bulkResponse: Bul
     // Items in one bulk response fail independently, so 4xx and 5xx failures
     // can mix; any server-side failure dominates the response code.
     val errorCode =
-        if (failures.any { (status, _) -> status in 500..599 }) ErrorCode.SERVER_ERROR
+        if (failures.any { (status, _) -> errorCodeForStatus(status) == ErrorCode.SERVER_ERROR }) ErrorCode.SERVER_ERROR
         else ErrorCode.CLIENT_ERROR
     return Response.ErrorList(errorCode, failures.map { (_, error) -> error })
+}
+
+/** Maps an HTTP status to [ErrorCode] (4xx are client errors, 5xx are server errors). */
+private fun errorCodeForStatus(status: Int): ErrorCode =
+    if (status in 500..599) ErrorCode.SERVER_ERROR else ErrorCode.CLIENT_ERROR
+
+/**
+ * Builds the response for a request-level bulk failure (an [ElasticsearchException]
+ * with the given HTTP status, or a transport failure with a null status).
+ * The failure is not tied to one entity instance, so the error path is empty.
+ */
+private fun bulkRequestError(status: Int?, reason: String): Response.ErrorList {
+    val errorCode = if (status == null) ErrorCode.SERVER_ERROR else errorCodeForStatus(status)
+    return Response.ErrorList(errorCode, listOf(ElementModelError("", "unable to bulk: $reason")))
 }
 
 /** Serializes a document source map to client-native JSON (mapper-independent at issue time). */

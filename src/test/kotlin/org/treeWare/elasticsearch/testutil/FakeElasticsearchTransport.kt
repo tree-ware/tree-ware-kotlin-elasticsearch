@@ -9,7 +9,6 @@ import co.elastic.clients.json.SimpleJsonpMapper
 import co.elastic.clients.transport.ElasticsearchTransport
 import co.elastic.clients.transport.Endpoint
 import co.elastic.clients.transport.TransportOptions
-import java.io.IOException
 import java.util.concurrent.CompletableFuture
 import java.util.function.Function
 
@@ -26,11 +25,11 @@ import java.util.function.Function
  * Build a client over it with `ElasticsearchClient(fakeTransport)`.
  *
  * @param failure When non-null, [performRequest] throws it instead of recording
- * and answering. Used to test error propagation.
+ * and answering. Used to test request-level error mapping.
  * @param bulkHandler Answers bulk requests. Used to simulate per-item failures.
  */
 class FakeElasticsearchTransport(
-    var failure: IOException? = null,
+    var failure: Exception? = null,
     var bulkHandler: ((BulkRequest) -> BulkResponse)? = null
 ) : ElasticsearchTransport {
     val requests = mutableListOf<Any?>()

@@ -1,6 +1,8 @@
 package org.treeWare.elasticsearch.operator
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient
+import co.elastic.clients.elasticsearch._types.ElasticsearchException
+import co.elastic.clients.elasticsearch._types.ErrorResponse
 import co.elastic.clients.elasticsearch.core.BulkRequest
 import co.elastic.clients.elasticsearch.core.BulkResponse
 import co.elastic.clients.elasticsearch.core.bulk.BulkResponseItem
@@ -27,7 +29,6 @@ import java.io.IOException
 import java.io.PrintStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -179,14 +180,53 @@ class SetTests {
     }
 
     @Test
-    fun `set propagates transport failures`() {
+    fun `set maps transport failures to server error`() {
         val transport = FakeElasticsearchTransport(failure = IOException("connection refused"))
         val client = ElasticsearchClient(transport)
 
-        assertFailsWith<IOException> {
-            set(decodeSetModel("es_set_mixed.json"), client)
-        }
+        val response = set(decodeSetModel("es_set_mixed.json"), client)
+
+        val errorList = assertIs<Response.ErrorList>(response)
+        assertEquals(ErrorCode.SERVER_ERROR, errorList.errorCode)
+        assertEquals(1, errorList.errorList.size)
+        val error = errorList.errorList.single()
+        assertEquals("", error.path)
+        assertTrue(error.error.contains("connection refused"), "Missing cause: ${error.error}")
         assertEquals(emptyList(), transport.requests)
+    }
+
+    @Test
+    fun `set maps ElasticsearchException to client error for 4xx status`() {
+        val transport = FakeElasticsearchTransport(
+            failure = elasticsearchException(400, "invalid bulk request")
+        )
+        val client = ElasticsearchClient(transport)
+
+        val response = set(decodeSetModel("es_set_mixed.json"), client)
+
+        val errorList = assertIs<Response.ErrorList>(response)
+        assertEquals(ErrorCode.CLIENT_ERROR, errorList.errorCode)
+        assertEquals(1, errorList.errorList.size)
+        val error = errorList.errorList.single()
+        assertEquals("", error.path)
+        assertTrue(error.error.contains("invalid bulk request"), "Missing reason: ${error.error}")
+    }
+
+    @Test
+    fun `set maps ElasticsearchException to server error for 5xx status`() {
+        val transport = FakeElasticsearchTransport(
+            failure = elasticsearchException(503, "shard unavailable")
+        )
+        val client = ElasticsearchClient(transport)
+
+        val response = set(decodeSetModel("es_set_mixed.json"), client)
+
+        val errorList = assertIs<Response.ErrorList>(response)
+        assertEquals(ErrorCode.SERVER_ERROR, errorList.errorCode)
+        assertEquals(1, errorList.errorList.size)
+        val error = errorList.errorList.single()
+        assertEquals("", error.path)
+        assertTrue(error.error.contains("shard unavailable"), "Missing reason: ${error.error}")
     }
 
     @Test
@@ -246,6 +286,15 @@ class SetTests {
                 builder
             }
         }
+    }
+
+    /** Builds an [ElasticsearchException] carrying the given HTTP status and reason. */
+    private fun elasticsearchException(status: Int, reason: String): ElasticsearchException {
+        val errorResponse = ErrorResponse.of { builder ->
+            builder.status(status).error { error -> error.type("simulated").reason(reason) }
+            builder
+        }
+        return ElasticsearchException("simulated bulk failure", errorResponse)
     }
 
     private fun decodeSetModel(inputFile: String): EntityModel {
