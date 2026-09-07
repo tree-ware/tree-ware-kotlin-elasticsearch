@@ -106,27 +106,12 @@ class SetTests {
     }
 
     @Test
-    fun `set maps per-item failures to error list`() {
+    fun `set maps 4xx per-item failures to client error`() {
         val transport = FakeElasticsearchTransport()
         val client = ElasticsearchClient(transport)
-        transport.bulkHandler = { request ->
-            BulkResponse.of { builder ->
-                builder.errors(true).took(1L)
-                builder.items(request.operations().map { operation ->
-                    if (operation.operationId() == UPDATED_PERSON_PATH) BulkResponseItem.of { item ->
-                        item.operationType(OperationType.Update)
-                            .index(operation.operationIndex())
-                            .id(operation.operationId())
-                            .status(400)
-                            .error { error ->
-                                error.type("document_missing_exception").reason("document missing")
-                            }
-                        item
-                    } else operation.toSuccessItem()
-                })
-                builder
-            }
-        }
+        transport.bulkHandler = failingBulkHandler(
+            UPDATED_PERSON_PATH to (400 to "document missing")
+        )
 
         val response = set(decodeSetModel("es_set_mixed.json"), client)
 
@@ -137,6 +122,44 @@ class SetTests {
         assertEquals(UPDATED_PERSON_PATH, error.path)
         assertTrue(error.error.contains("update"), "Missing action: ${error.error}")
         assertTrue(error.error.contains("document missing"), "Missing reason: ${error.error}")
+    }
+
+    @Test
+    fun `set maps 5xx per-item failures to server error`() {
+        val transport = FakeElasticsearchTransport()
+        val client = ElasticsearchClient(transport)
+        transport.bulkHandler = failingBulkHandler(
+            UPDATED_PERSON_PATH to (503 to "shard unavailable")
+        )
+
+        val response = set(decodeSetModel("es_set_mixed.json"), client)
+
+        val errorList = assertIs<Response.ErrorList>(response)
+        assertEquals(ErrorCode.SERVER_ERROR, errorList.errorCode)
+        assertEquals(1, errorList.errorList.size)
+        val error = errorList.errorList.single()
+        assertEquals(UPDATED_PERSON_PATH, error.path)
+        assertTrue(error.error.contains("shard unavailable"), "Missing reason: ${error.error}")
+    }
+
+    @Test
+    fun `set maps mixed 4xx and 5xx failures to server error`() {
+        val transport = FakeElasticsearchTransport()
+        val client = ElasticsearchClient(transport)
+        transport.bulkHandler = failingBulkHandler(
+            DELETED_PERSON_PATH to (400 to "mapper parsing exception"),
+            UPDATED_PERSON_PATH to (503 to "shard unavailable")
+        )
+
+        val response = set(decodeSetModel("es_set_mixed.json"), client)
+
+        val errorList = assertIs<Response.ErrorList>(response)
+        assertEquals(ErrorCode.SERVER_ERROR, errorList.errorCode)
+        assertEquals(2, errorList.errorList.size)
+        assertEquals(
+            listOf(DELETED_PERSON_PATH, UPDATED_PERSON_PATH),
+            errorList.errorList.map { it.path }
+        )
     }
 
     @Test
@@ -194,6 +217,35 @@ class SetTests {
         assertEquals(List(operations.size) { OperationType.Delete }, requestTypes)
         val requestIds = bulkRequest.operations().map { it.operationId() }
         assertEquals(operations.map { it.entityPath }, requestIds)
+    }
+
+    /**
+     * Answers bulk requests with per-item failures for the given entity paths
+     * (each to its HTTP status and reason) and success items for the rest.
+     */
+    private fun failingBulkHandler(vararg failures: Pair<String, Pair<Int, String>>): (BulkRequest) -> BulkResponse {
+        val failuresById = failures.toMap()
+        return { request ->
+            BulkResponse.of { builder ->
+                builder.errors(true).took(1L)
+                builder.items(request.operations().map { operation ->
+                    val failure = failuresById[operation.operationId()]
+                    if (failure == null) operation.toSuccessItem()
+                    else {
+                        val (status, reason) = failure
+                        BulkResponseItem.of { item ->
+                            item.operationType(operation.operationType())
+                                .index(operation.operationIndex())
+                                .id(operation.operationId())
+                                .status(status)
+                                .error { error -> error.type("simulated").reason(reason) }
+                            item
+                        }
+                    }
+                })
+                builder
+            }
+        }
     }
 
     private fun decodeSetModel(inputFile: String): EntityModel {

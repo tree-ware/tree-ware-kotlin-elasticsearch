@@ -32,10 +32,11 @@ private val sourceMapper = ObjectMapper()
  *
  * - A model with no set-aux values produces no operations: returns
  * [Response.Success] without issuing any request.
- * - Per-item failures are reported as [Response.ErrorList] with
- * [ErrorCode.CLIENT_ERROR] (the Elasticsearch analog of `issueCommands`
- * error mapping). There is no commit/rollback analog: successful items stay
- * indexed even when other items fail.
+ * - Per-item failures are reported as [Response.ErrorList] (the Elasticsearch
+ * analog of `issueCommands` error mapping): [ErrorCode.CLIENT_ERROR] for 4xx
+ * item statuses, [ErrorCode.SERVER_ERROR] if any item has a 5xx status (items
+ * fail independently, so 4xx and 5xx can mix in one response). There is no
+ * commit/rollback analog: successful items stay indexed even when others fail.
  * - Transport-level failures are logged and rethrown (same as [createIndices]).
  *
  * @param model The set-model (with `set` aux values) to be stored in Elasticsearch.
@@ -98,18 +99,24 @@ internal fun toBulkOperation(operation: DocumentOperation): BulkOperation = when
 
 private fun toSetResponse(operations: List<DocumentOperation>, bulkResponse: BulkResponse): Response {
     if (!bulkResponse.errors()) return Response.Success
-    val errors = bulkResponse.items().mapIndexedNotNull { index, item ->
+    val failures = bulkResponse.items().mapIndexedNotNull { index, item ->
         val cause = item.error()
+        val status = item.status()
         // A failed item always carries an error cause; the status check is a backstop.
-        if (cause == null && item.status() < 400) return@mapIndexedNotNull null
-        val reason = cause?.reason()?.takeIf { it.isNotBlank() } ?: "status ${item.status()}"
+        if (cause == null && status < 400) return@mapIndexedNotNull null
+        val reason = cause?.reason()?.takeIf { it.isNotBlank() } ?: "status $status"
         // `_id` is the entity path, so item ids already identify the failed instances.
         val path = item.id() ?: operations.getOrNull(index)?.entityPath.orEmpty()
         val action = item.operationType()?.jsonValue() ?: "bulk"
-        ElementModelError(path, "unable to $action: $reason")
+        status to ElementModelError(path, "unable to $action: $reason")
     }
-    return if (errors.isEmpty()) Response.Success
-    else Response.ErrorList(ErrorCode.CLIENT_ERROR, errors)
+    if (failures.isEmpty()) return Response.Success
+    // Items in one bulk response fail independently, so 4xx and 5xx failures
+    // can mix; any server-side failure dominates the response code.
+    val errorCode =
+        if (failures.any { (status, _) -> status in 500..599 }) ErrorCode.SERVER_ERROR
+        else ErrorCode.CLIENT_ERROR
+    return Response.ErrorList(errorCode, failures.map { (_, error) -> error })
 }
 
 /** Serializes a document source map to client-native JSON (mapper-independent at issue time). */
