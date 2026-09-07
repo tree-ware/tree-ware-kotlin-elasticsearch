@@ -9,6 +9,8 @@ import co.elastic.clients.elasticsearch.core.bulk.IndexOperation
 import co.elastic.clients.elasticsearch.core.bulk.OperationType
 import co.elastic.clients.elasticsearch.core.bulk.UpdateOperation
 import co.elastic.clients.json.JsonData
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.SerializationFeature
 
 /** The bulk operation type of a [BulkOperation] (index, create, update or delete). */
 internal fun BulkOperation.operationType(): OperationType = when (_kind()) {
@@ -49,4 +51,34 @@ internal fun bulkSuccessResponse(request: BulkRequest): BulkResponse = BulkRespo
 internal fun BulkOperation.toSuccessItem(): BulkResponseItem = BulkResponseItem.of { builder ->
     builder.operationType(operationType()).index(operationIndex()).id(operationId()).status(200)
     builder
+}
+
+private val objectMapper = ObjectMapper()
+    .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+
+/** Serializes a bulk request to normalized (key-sorted, pretty-printed) JSON. */
+internal fun toNormalizedJson(request: BulkRequest): String {
+    val json = objectMapper.writeValueAsString(request.operations().map { it.toMap() })
+    val node = objectMapper.readTree(json)
+    return objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(node)
+}
+
+private fun BulkOperation.toMap(): Map<String, Any?> {
+    val map = linkedMapOf<String, Any?>(
+        "op" to operationType().jsonValue(),
+        "index" to operationIndex(),
+        "id" to operationId()
+    )
+    val document: JsonData? = when (_kind()) {
+        BulkOperation.Kind.Index -> indexDocument()
+        BulkOperation.Kind.Update -> updateDocument()
+        BulkOperation.Kind.Delete -> null
+        // DocumentOperation.Create maps to a bulk `index` op, never to a bulk `create` op.
+        BulkOperation.Kind.Create -> error("Bulk create operations are not used")
+    }
+    if (document != null) {
+        @Suppress("UNCHECKED_CAST")
+        map["doc"] = objectMapper.readValue(document.toJson().toString(), Map::class.java) as Map<String, Any?>
+    }
+    return map
 }

@@ -6,15 +6,12 @@ import co.elastic.clients.elasticsearch._types.ErrorResponse
 import co.elastic.clients.elasticsearch.core.BulkRequest
 import co.elastic.clients.elasticsearch.core.BulkResponse
 import co.elastic.clients.elasticsearch.core.bulk.BulkResponseItem
-import co.elastic.clients.elasticsearch.core.bulk.OperationType
-import org.treeWare.elasticsearch.index.ENTITY_PATH_FIELD_NAME
 import org.treeWare.elasticsearch.testutil.FakeElasticsearchTransport
-import org.treeWare.elasticsearch.testutil.indexDocument
 import org.treeWare.elasticsearch.testutil.operationId
 import org.treeWare.elasticsearch.testutil.operationIndex
 import org.treeWare.elasticsearch.testutil.operationType
+import org.treeWare.elasticsearch.testutil.toNormalizedJson
 import org.treeWare.elasticsearch.testutil.toSuccessItem
-import org.treeWare.elasticsearch.testutil.updateDocument
 import org.treeWare.metaModel.addressBookRootEntityMeta
 import org.treeWare.model.core.EntityModel
 import org.treeWare.model.core.MutableEntityModel
@@ -32,8 +29,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
-private const val PERSON_INDEX = "org.tree_ware.test.address_book.main__address_book_person"
-private const val ROOT_INDEX = "org.tree_ware.test.address_book.main__address_book_root"
 private const val CREATED_PERSON_PATH = "/persons/d5f9b1a2-0000-4000-8000-000000000001"
 private const val DELETED_PERSON_PATH = "/persons/a8aacf55-7810-4b43-afe5-4344f25435fd"
 private const val UPDATED_PERSON_PATH = "/persons/cc477201-48ec-4367-83a4-7fdbd92f8a6f"
@@ -43,55 +38,22 @@ class SetTests {
         MultiAuxDecodingStateMachineFactory(SET_AUX_NAME to { SetAuxStateMachine(it) })
 
     @Test
-    fun `set issues one bulk request with deletes before creates and updates`() {
-        val transport = FakeElasticsearchTransport()
-        val client = ElasticsearchClient(transport)
-
-        val response = set(decodeSetModel("es_set_mixed.json"), client)
-
-        assertEquals(Response.Success, response)
-        // One `_bulk` request per `set()` call.
-        assertEquals(1, transport.requests.size)
-        val bulkRequest = assertIs<BulkRequest>(transport.requests.single())
-        val operations = bulkRequest.operations()
-        assertEquals(4, operations.size)
-        // Model-traversal order is update, create, delete, update; deletes go first.
-        assertEquals(OperationType.Delete, operations[0].operationType())
-        assertEquals(PERSON_INDEX, operations[0].operationIndex())
-        assertEquals(DELETED_PERSON_PATH, operations[0].operationId())
-        assertEquals(OperationType.Update, operations[1].operationType())
-        assertEquals(ROOT_INDEX, operations[1].operationIndex())
-        assertEquals("/", operations[1].operationId())
-        assertEquals(OperationType.Index, operations[2].operationType())
-        assertEquals(PERSON_INDEX, operations[2].operationIndex())
-        assertEquals(CREATED_PERSON_PATH, operations[2].operationId())
-        assertEquals(OperationType.Update, operations[3].operationType())
-        assertEquals(PERSON_INDEX, operations[3].operationIndex())
-        assertEquals(UPDATED_PERSON_PATH, operations[3].operationId())
-    }
-
-    @Test
-    fun `set stores entity_path_ in created documents and partial sources in updates`() {
+    fun `set bulk request matches golden file`() {
         val transport = FakeElasticsearchTransport()
         val client = ElasticsearchClient(transport)
 
         assertEquals(Response.Success, set(decodeSetModel("es_set_mixed.json"), client))
 
+        // One `_bulk` request per `set()` call. The golden file pins operation
+        // order (deletes before creates/updates), op types, index/id mapping,
+        // full document content (`entity_path_` in creates) and partial
+        // sources in updates (no keys, no `entity_path_`).
         val bulkRequest = assertIs<BulkRequest>(transport.requests.single())
-        val create = bulkRequest.operations().first { it.operationType() == OperationType.Index }
-        val createdSource = create.indexDocument().toJson().toString()
-        assertTrue(
-            createdSource.contains("\"$ENTITY_PATH_FIELD_NAME\":\"$CREATED_PERSON_PATH\""),
-            "Missing $ENTITY_PATH_FIELD_NAME: $createdSource"
-        )
-        assertTrue(createdSource.contains("\"first_name\":\"Diana\""), "Missing fields: $createdSource")
-        val update = bulkRequest.operations().first {
-            it.operationType() == OperationType.Update && it.operationId() == UPDATED_PERSON_PATH
-        }
-        val partialSource = update.updateDocument().toJson().toString()
-        assertTrue(partialSource.contains("\"first_name\":\"Clark Joseph\""), "Missing update: $partialSource")
-        // Keys and the entity path address the document via `_id`; they are not part of the update.
-        assertTrue(!partialSource.contains(ENTITY_PATH_FIELD_NAME), "Update must be partial: $partialSource")
+        val actual = toNormalizedJson(bulkRequest)
+        val expected = this::class.java.classLoader
+            .getResource("elasticsearch/bulk/es_set_mixed_bulk.json")?.readText()
+            ?: throw IllegalStateException("Missing golden resource: elasticsearch/bulk/es_set_mixed_bulk.json")
+        assertEquals(expected, actual)
     }
 
     @Test
@@ -244,19 +206,6 @@ class SetTests {
             set(decodeSetModel("es_set_mixed.json"), ElasticsearchClient(transport))
         }
         assertTrue(!unloggedPaths.contains("Bulk operation"), "Must not log by default: $unloggedPaths")
-    }
-
-    @Test
-    fun `toBulkRequest preserves operation order`() {
-        val operations = createDocumentRequests(decodeSetModel("es_set_delete.json"))
-        assertTrue(operations.isNotEmpty())
-
-        val bulkRequest = toBulkRequest(operations)
-
-        val requestTypes = bulkRequest.operations().map { it.operationType() }
-        assertEquals(List(operations.size) { OperationType.Delete }, requestTypes)
-        val requestIds = bulkRequest.operations().map { it.operationId() }
-        assertEquals(operations.map { it.entityPath }, requestIds)
     }
 
     /**
