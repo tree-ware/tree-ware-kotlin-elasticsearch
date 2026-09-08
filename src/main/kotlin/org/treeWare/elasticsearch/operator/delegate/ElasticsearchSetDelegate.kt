@@ -16,14 +16,19 @@ import org.treeWare.model.core.PrimitiveModel
 import org.treeWare.model.core.SingleFieldModel
 import org.treeWare.model.core.getFieldName
 import org.treeWare.model.core.getFieldType
+import org.treeWare.model.core.getMetaModelResolved
 import org.treeWare.model.encoder.EncodePasswords
 import org.treeWare.model.encoder.encodeJson
+import org.treeWare.model.operator.EntityDelegateRegistry
 import org.treeWare.model.operator.Response
+import org.treeWare.model.operator.SetEntityDelegate
 import org.treeWare.model.operator.set.SetDelegate
 import org.treeWare.model.operator.set.aux.SetAux
 import org.treeWare.util.encodeBase64
 
-internal class ElasticsearchSetDelegate : SetDelegate {
+internal class ElasticsearchSetDelegate(
+    internal val setEntityDelegates: EntityDelegateRegistry<SetEntityDelegate>? = null
+) : SetDelegate {
     // NOTE: the order of operations is important: deletes are issued before
     // creates and updates so that stale documents cannot shadow recreated
     // ones (the Elasticsearch analog of `MySqlSetDelegate` command ordering).
@@ -77,7 +82,7 @@ internal class ElasticsearchSetDelegate : SetDelegate {
     override fun end(): Response = Response.Success
 }
 
-private fun addField(source: MutableMap<String, Any?>, entityPath: String, field: FieldModel) {
+private fun ElasticsearchSetDelegate.addField(source: MutableMap<String, Any?>, entityPath: String, field: FieldModel) {
     val singleField = field as? SingleFieldModel
         ?: throw IllegalStateException("Multi-valued field in entity $entityPath is not supported")
     val value = encodeFieldValue(entityPath, singleField) ?: return
@@ -85,7 +90,7 @@ private fun addField(source: MutableMap<String, Any?>, entityPath: String, field
 }
 
 /** Encodes a single field value into a JSON-compatible document value. Returns null for null values. */
-private fun encodeFieldValue(entityPath: String, field: SingleFieldModel): Any? {
+private fun ElasticsearchSetDelegate.encodeFieldValue(entityPath: String, field: SingleFieldModel): Any? {
     val fieldValue = field.value ?: return null
     return when (getFieldType(field)) {
         FieldType.BOOLEAN,
@@ -116,10 +121,23 @@ private fun encodeFieldValue(entityPath: String, field: SingleFieldModel): Any? 
         // Store the association (target keys) as a nested JSON object.
         FieldType.ASSOCIATION -> encodeElementToNestedJson(fieldValue as AssociationModel)
         // Compositions are stored as their own documents, never inline. A composition
-        // reaches here only if a single-value entity delegate is registered for it;
-        // entity delegates are not yet supported (see work-plan Step 5).
-        FieldType.COMPOSITION -> throw IllegalStateException("Composition fields are not supported in entity $entityPath")
+        // reaches here only if a single-value entity delegate is registered for it.
+        FieldType.COMPOSITION -> encodeDelegatedComposition(entityPath, field)
     }
+}
+
+/**
+ * Encodes a single-value delegated composition (e.g. geo-point) inline.
+ * Returns null when the composition has no value (the caller omits nulls).
+ */
+private fun ElasticsearchSetDelegate.encodeDelegatedComposition(entityPath: String, field: SingleFieldModel): Any? {
+    val compositionMeta = getMetaModelResolved(field.meta)?.compositionMeta
+        ?: throw IllegalStateException("Composition ${getFieldName(field)} in entity $entityPath has no target entity")
+    val entityFullName = getMetaModelResolved(compositionMeta)?.fullName
+    val entityDelegate = entityFullName?.let { setEntityDelegates?.get(it) } as? ElasticsearchSetEntityDelegate
+        ?: throw IllegalStateException("Composition fields are not supported in entity $entityPath")
+    val compositionEntity = field.value as? EntityModel ?: return null
+    return entityDelegate.encodeSingleValue(compositionEntity)
 }
 
 private fun toJsonLong(value: ULong): Number =

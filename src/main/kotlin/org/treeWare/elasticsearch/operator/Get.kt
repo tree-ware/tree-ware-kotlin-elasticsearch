@@ -9,7 +9,9 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import okio.Buffer
 import org.lighthousegames.logging.logging
 import org.treeWare.elasticsearch.index.ENTITY_PATH_FIELD_NAME
+import org.treeWare.elasticsearch.operator.delegate.ElasticsearchGetEntityDelegate
 import org.treeWare.metaModel.FieldType
+import org.treeWare.metaModel.getFieldMeta
 import org.treeWare.metaModel.getFieldTypeMeta
 import org.treeWare.metaModel.getKeyFieldsMeta
 import org.treeWare.metaModel.getMetaName
@@ -27,9 +29,12 @@ import org.treeWare.model.core.SingleFieldModel
 import org.treeWare.model.core.getCompositionEntityMeta
 import org.treeWare.model.core.getFieldType
 import org.treeWare.model.core.getMetaModelResolved
+import org.treeWare.model.core.getOrNewMutableSingleEntity
 import org.treeWare.model.decoder.decodeJsonField
 import org.treeWare.model.operator.ElementModelError
+import org.treeWare.model.operator.EntityDelegateRegistry
 import org.treeWare.model.operator.ErrorCode
+import org.treeWare.model.operator.GetEntityDelegate
 import org.treeWare.model.operator.Response
 import org.treeWare.util.decodeBase64
 import org.treeWare.util.encodeBase64
@@ -70,12 +75,16 @@ private const val SEARCH_RESULT_SIZE = 1000
  * @param client Elasticsearch client used to issue the search request.
  * @param responseModel Response tree populated from the search hits.
  * @param logRequests When true, the search request and hit count are logged.
+ * @param getEntityDelegates Get-side delegates for compositions stored as a
+ * single document value (e.g. geo-point); other compositions must not appear
+ * inline (each entity instance is stored as its own document).
  */
 fun get(
     searchString: String,
     client: ElasticsearchClient,
     responseModel: MutableEntityModel,
-    logRequests: Boolean = false
+    logRequests: Boolean = false,
+    getEntityDelegates: EntityDelegateRegistry<GetEntityDelegate>? = null
 ): Response {
     if (logRequests) logger.info { "Search: q=$searchString index=_all" }
     val searchRequest = SearchRequest.of { it.index("_all").q(searchString).size(SEARCH_RESULT_SIZE) }
@@ -96,7 +105,7 @@ fun get(
     val errors = mutableListOf<ElementModelError>()
     hits.forEach { hit ->
         try {
-            applyHit(responseModel, hit)
+            applyHit(responseModel, hit, getEntityDelegates)
         } catch (e: IllegalStateException) {
             errors.add(ElementModelError(hit.id() ?: "", e.message ?: "unable to decode hit"))
         }
@@ -115,7 +124,11 @@ private fun searchRequestError(status: Int?, reason: String): Response.ErrorList
 }
 
 /** Decodes a single search hit into the response tree. Pure decode (no client interaction). */
-internal fun applyHit(responseModel: MutableEntityModel, hit: Hit<JsonData>) {
+internal fun applyHit(
+    responseModel: MutableEntityModel,
+    hit: Hit<JsonData>,
+    getEntityDelegates: EntityDelegateRegistry<GetEntityDelegate>? = null
+) {
     val source = hit.source() ?: throw IllegalStateException("Hit ${hit.id()} has no _source")
     val sourceMap = toSourceMap(source, hit.id())
     val entityPath = sourceMap[ENTITY_PATH_FIELD_NAME] as? String
@@ -123,7 +136,7 @@ internal fun applyHit(responseModel: MutableEntityModel, hit: Hit<JsonData>) {
     if (entityPath.isBlank()) throw IllegalStateException("Hit has a blank $ENTITY_PATH_FIELD_NAME")
     val target = getOrCreateEntity(responseModel, entityPath)
     sourceMap.forEach { (fieldName, value) ->
-        if (fieldName != ENTITY_PATH_FIELD_NAME) setResponseField(target, entityPath, fieldName, value)
+        if (fieldName != ENTITY_PATH_FIELD_NAME) setResponseField(target, entityPath, fieldName, value, getEntityDelegates)
     }
 }
 
@@ -161,19 +174,19 @@ internal fun getOrCreateEntity(root: MutableEntityModel, entityPath: String): Mu
             throw IllegalStateException("Path $entityPath traverses non-composition field $fieldName")
         }
         val compositionMeta = getCompositionEntityMeta(field)
-        val keyNames = flattenedKeyNames(compositionMeta)
-        if (index + keyNames.size > segments.size) {
+        val keyPaths = flattenedKeyPaths(compositionMeta)
+        if (index + keyPaths.size > segments.size) {
             throw IllegalStateException("Path $entityPath has fewer key values than keys of field $fieldName")
         }
-        val keyValues = segments.subList(index, index + keyNames.size)
-        index += keyNames.size
+        val keyValues = segments.subList(index, index + keyPaths.size)
+        index += keyPaths.size
         current = when (field) {
             is MutableSingleFieldModel -> {
                 // Key segments of single compositions only address the entity;
                 // its values (including keys) come from `_source` when decoded.
                 field.getOrNewValue() as MutableEntityModel
             }
-            is MutableSetFieldModel -> getOrCreateSetEntity(field, entityPath, keyNames, keyValues)
+            is MutableSetFieldModel -> getOrCreateSetEntity(field, entityPath, keyPaths, keyValues)
             else -> throw IllegalStateException("Path $entityPath traverses unsupported field $fieldName")
         }
     }
@@ -203,29 +216,34 @@ private fun splitPath(entityPath: String): List<String> {
     return segments
 }
 
-/** Leaf key-field names of an entity meta, expanding composition keys (same flattening as entity paths). */
-private fun flattenedKeyNames(entityMeta: EntityModel): List<String> {
-    val names = mutableListOf<String>()
+/**
+ * Key paths of an entity meta: one path per flattened key leaf (composition
+ * keys expand to their leaf paths, e.g. `city` → `[city, name]`). The number
+ * of paths equals the number of key segments in an entity path.
+ */
+private fun flattenedKeyPaths(entityMeta: EntityModel, prefix: List<String> = emptyList()): List<List<String>> {
+    val paths = mutableListOf<List<String>>()
     getKeyFieldsMeta(entityMeta).forEach { keyMeta ->
+        val keyName = getMetaName(keyMeta)
         if (getFieldTypeMeta(keyMeta) == FieldType.COMPOSITION) {
             val keyTargetMeta = getMetaModelResolved(keyMeta)?.compositionMeta
-                ?: throw IllegalStateException("Composition key ${getMetaName(keyMeta)} has no target entity")
-            names.addAll(flattenedKeyNames(keyTargetMeta))
-        } else names.add(getMetaName(keyMeta))
+                ?: throw IllegalStateException("Composition key $keyName has no target entity")
+            paths.addAll(flattenedKeyPaths(keyTargetMeta, prefix + keyName))
+        } else paths.add(prefix + keyName)
     }
-    return names
+    return paths
 }
 
 /** Finds the set entity with the given key values, creating (with keys set) and adding it when missing. */
 private fun getOrCreateSetEntity(
     setField: MutableSetFieldModel,
     entityPath: String,
-    keyNames: List<String>,
+    keyPaths: List<List<String>>,
     keyValues: List<String>
 ): MutableEntityModel {
-    findSetEntity(setField, keyNames, keyValues)?.let { return it }
+    findSetEntity(setField, keyPaths, keyValues)?.let { return it }
     val fresh = setField.getOrNewValue() as MutableEntityModel
-    keyNames.zip(keyValues).forEach { (keyName, keyValue) -> setKeyFromString(fresh, entityPath, keyName, keyValue) }
+    keyPaths.zip(keyValues).forEach { (keyPath, keyValue) -> setKeyFromPath(fresh, entityPath, keyPath, keyValue) }
     setField.addValue(fresh)
     return fresh
 }
@@ -233,19 +251,35 @@ private fun getOrCreateSetEntity(
 /** Finds a set value whose keys render to the given path key strings (mirrors path key encoding). */
 private fun findSetEntity(
     setField: MutableSetFieldModel,
-    keyNames: List<String>,
+    keyPaths: List<List<String>>,
     keyValues: List<String>
 ): MutableEntityModel? {
     outer@ for (candidate in setField.values) {
         candidate as EntityModel
-        for ((keyName, keyValue) in keyNames.zip(keyValues)) {
-            val keyField = candidate.getField(keyName) as? SingleFieldModel ?: continue@outer
+        for ((keyPath, keyValue) in keyPaths.zip(keyValues)) {
+            val keyField = navigateKeyParent(candidate, keyPath) ?: continue@outer
             val keyElement = keyField.value ?: continue@outer
             if (keyToPathString(keyField, keyElement) != keyValue) continue@outer
         }
         return candidate as MutableEntityModel
     }
     return null
+}
+
+/**
+ * Navigates to the single field holding a key leaf, following single
+ * compositions. Null when the path is missing or unnavigable (a non-match).
+ */
+private fun navigateKeyParent(entity: EntityModel, keyPath: List<String>): SingleFieldModel? {
+    if (keyPath.isEmpty()) return null
+    var current = entity
+    for (segment in keyPath.dropLast(1)) {
+        val field = current.getField(segment) as? SingleFieldModel ?: return null
+        if (getFieldType(field) != FieldType.COMPOSITION) return null
+        current = field.value as? EntityModel ?: return null
+    }
+    val leaf = current.getField(keyPath.last()) as? SingleFieldModel ?: return null
+    return if (getFieldType(leaf) == FieldType.COMPOSITION) null else leaf
 }
 
 /** Renders a key value the way entity paths encode it (mirrors core `ModelPathStack`). */
@@ -256,8 +290,27 @@ private fun keyToPathString(keyField: SingleFieldModel, keyElement: ElementModel
         else -> (keyElement as PrimitiveModel).value.toString()
     }
 
+/** Sets a key leaf at the end of a key path, creating intermediate single compositions as needed. */
+private fun setKeyFromPath(entity: MutableEntityModel, entityPath: String, keyPath: List<String>, keyString: String) {
+    require(keyPath.isNotEmpty()) { "Path $entityPath has an empty key path" }
+    var current = entity
+    for (segment in keyPath.dropLast(1)) {
+        val composition = try {
+            current.getOrNewField(segment) as? MutableSingleFieldModel
+                ?: throw IllegalStateException("Path $entityPath has non-single key $segment")
+        } catch (e: IllegalStateException) {
+            throw IllegalStateException("Path $entityPath has unknown key $segment")
+        }
+        if (getFieldType(composition) != FieldType.COMPOSITION) {
+            throw IllegalStateException("Path $entityPath has non-composition key $segment")
+        }
+        current = composition.getOrNewValue() as MutableEntityModel
+    }
+    setKeyLeaf(current, entityPath, keyPath.last(), keyString)
+}
+
 /** Sets a key field from its path string, parsing it into the key's typed value. */
-private fun setKeyFromString(entity: MutableEntityModel, entityPath: String, keyName: String, keyString: String) {
+private fun setKeyLeaf(entity: MutableEntityModel, entityPath: String, keyName: String, keyString: String) {
     val field = try {
         entity.getOrNewField(keyName) as MutableSingleFieldModel
     } catch (e: IllegalStateException) {
@@ -281,18 +334,26 @@ private fun setKeyFromString(entity: MutableEntityModel, entityPath: String, key
 }
 
 /** Decodes one `_source` field into the response entity. Null values are skipped (stored docs omit nulls). */
-private fun setResponseField(entity: MutableEntityModel, entityPath: String, fieldName: String, value: Any?) {
+private fun setResponseField(
+    entity: MutableEntityModel,
+    entityPath: String,
+    fieldName: String,
+    value: Any?,
+    getEntityDelegates: EntityDelegateRegistry<GetEntityDelegate>?
+) {
     if (value == null) return
     val field = try {
         entity.getOrNewField(fieldName)
     } catch (e: IllegalStateException) {
-        throw IllegalStateException("Entity $entityPath has unknown field $fieldName")
+        // Composition keys are stored flattened at the top level (mirroring
+        // set-side key flattening), so an unknown field may be a key leaf.
+        setKeyLeafField(entity, entityPath, fieldName, value, getEntityDelegates)
+        return
     }
     when (getFieldType(field)) {
         // Compositions are stored as their own documents, never inline. A composition
-        // value reaches here only for single-value entity delegates (work-plan Step 5).
-        FieldType.COMPOSITION ->
-            throw IllegalStateException("Entity $entityPath has inline value for composition $fieldName")
+        // value reaches here only if a single-value entity delegate is registered for it.
+        FieldType.COMPOSITION -> decodeDelegatedComposition(entity, entityPath, fieldName, value, getEntityDelegates)
         FieldType.ASSOCIATION,
         FieldType.PASSWORD1WAY,
         FieldType.PASSWORD2WAY -> decodeNestedField(entityPath, fieldName, field, value)
@@ -314,6 +375,56 @@ private fun setResponseField(entity: MutableEntityModel, entityPath: String, fie
         }
         FieldType.ALIAS -> throw IllegalStateException("Alias fields are not supported in entity $entityPath")
         else -> setPrimitiveField(entityPath, fieldName, field, value)
+    }
+}
+
+/**
+ * Decodes a flattened composition-key leaf (e.g. `name` of a `city` key) into
+ * the key composition. Throws when no composition key holds [fieldName].
+ */
+private fun setKeyLeafField(
+    entity: MutableEntityModel,
+    entityPath: String,
+    fieldName: String,
+    value: Any?,
+    getEntityDelegates: EntityDelegateRegistry<GetEntityDelegate>?
+) {
+    val entityMeta = entity.meta
+        ?: throw IllegalStateException("Entity $entityPath has unknown field $fieldName")
+    getKeyFieldsMeta(entityMeta).forEach { keyMeta ->
+        if (getFieldTypeMeta(keyMeta) != FieldType.COMPOSITION) return@forEach
+        val keyTargetMeta = getMetaModelResolved(keyMeta)?.compositionMeta ?: return@forEach
+        try {
+            getFieldMeta(keyTargetMeta, fieldName)
+        } catch (e: IllegalStateException) {
+            return@forEach
+        }
+        val keyEntity = getOrNewMutableSingleEntity(entity, getMetaName(keyMeta))
+        setResponseField(keyEntity, entityPath, fieldName, value, getEntityDelegates)
+        return
+    }
+    throw IllegalStateException("Entity $entityPath has unknown field $fieldName")
+}
+
+/** Decodes a single-value delegated composition (e.g. geo-point) stored inline. */
+private fun decodeDelegatedComposition(
+    entity: MutableEntityModel,
+    entityPath: String,
+    fieldName: String,
+    value: Any?,
+    getEntityDelegates: EntityDelegateRegistry<GetEntityDelegate>?
+) {
+    val field = entity.getOrNewField(fieldName)
+    val compositionMeta = getMetaModelResolved(field.meta)?.compositionMeta
+        ?: throw IllegalStateException("Entity $entityPath has composition $fieldName without target entity")
+    val entityFullName = getMetaModelResolved(compositionMeta)?.fullName
+    val entityDelegate = entityFullName?.let { getEntityDelegates?.get(it) } as? ElasticsearchGetEntityDelegate
+        ?: throw IllegalStateException("Entity $entityPath has inline value for composition $fieldName")
+    val errors = entityDelegate.decodeSingleValue(entity, fieldName, value)
+    if (errors.isNotEmpty()) {
+        throw IllegalStateException(
+            "Entity $entityPath has undecodable value for composition $fieldName: ${errors.joinToString("; ")}"
+        )
     }
 }
 

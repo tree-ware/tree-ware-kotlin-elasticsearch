@@ -1,0 +1,18 @@
+{
+  "cities": [
+    {
+      "city": {
+        "name": "New York City",
+        "state": "New York",
+        "country": "United States of America"
+      },
+      "info": "One of the most populous major cities in USA",
+      "is_coastal_city": true,
+      "water_body_name": "Atlantic Ocean",
+      "city_center": {
+        "latitude": 40.7128,
+        "longitude": -74.006
+      }
+    }
+  ]
+}

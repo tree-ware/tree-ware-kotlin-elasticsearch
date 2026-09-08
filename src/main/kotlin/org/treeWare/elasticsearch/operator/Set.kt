@@ -15,8 +15,10 @@ import org.treeWare.elasticsearch.document.DocumentOperation.Delete
 import org.treeWare.elasticsearch.document.DocumentOperation.Update
 import org.treeWare.model.core.EntityModel
 import org.treeWare.model.operator.ElementModelError
+import org.treeWare.model.operator.EntityDelegateRegistry
 import org.treeWare.model.operator.ErrorCode
 import org.treeWare.model.operator.Response
+import org.treeWare.model.operator.SetEntityDelegate
 import java.io.IOException
 
 private val logger = logging()
@@ -47,14 +49,16 @@ private val sourceMapper = ObjectMapper()
  * @param model The set-model (with `set` aux values) to be stored in Elasticsearch.
  * @param client Elasticsearch client used to issue the bulk request.
  * @param logRequests When true, each bulk operation is logged before it is issued.
+ * @param setEntityDelegates Single-value entity delegates (e.g. geo-point).
  * @throws IllegalStateException if document-request generation fails.
  */
 fun set(
     model: EntityModel,
     client: ElasticsearchClient,
-    logRequests: Boolean = false
+    logRequests: Boolean = false,
+    setEntityDelegates: EntityDelegateRegistry<SetEntityDelegate>? = null
 ): Response {
-    val operations = createDocumentRequests(model)
+    val operations = createDocumentRequests(model, setEntityDelegates)
     if (operations.isEmpty()) return Response.Success
     val bulkRequest = toBulkRequest(operations)
     if (logRequests) operations.forEach { logger.info { "Bulk operation: ${describeOperation(it)}" } }

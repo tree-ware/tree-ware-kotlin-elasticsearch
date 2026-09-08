@@ -4,11 +4,9 @@ import co.elastic.clients.elasticsearch.ElasticsearchClient
 import co.elastic.clients.elasticsearch._types.ElasticsearchException
 import co.elastic.clients.elasticsearch._types.ErrorResponse
 import co.elastic.clients.elasticsearch.core.SearchRequest
-import co.elastic.clients.elasticsearch.core.search.Hit
-import co.elastic.clients.json.JsonData
-import com.fasterxml.jackson.databind.ObjectMapper
 import org.treeWare.elasticsearch.index.ENTITY_PATH_FIELD_NAME
 import org.treeWare.elasticsearch.testutil.FakeElasticsearchTransport
+import org.treeWare.elasticsearch.testutil.searchHit
 import org.treeWare.elasticsearch.testutil.searchResponse
 import org.treeWare.metaModel.addressBookRootEntityMeta
 import org.treeWare.model.assertMatchesJson
@@ -36,8 +34,6 @@ private const val KEYLESS_PATH = "$PERSON_PATH/keyless"
 private const val KEYLESS_CHILD_PATH = "$KEYLESS_PATH/keyless_child"
 private const val KEYED_CHILD_PATH = "$KEYLESS_PATH/keyed_child/keyed grandchild"
 
-private val objectMapper = ObjectMapper()
-
 class GetTests {
     @Test
     fun `get combines hits from multiple indices into one response tree`() {
@@ -45,8 +41,8 @@ class GetTests {
         transport.searchHandler = {
             searchResponse(
                 listOf(
-                    hit(ROOT_INDEX, "/", mapOf(ENTITY_PATH_FIELD_NAME to "/", "name" to "Super Heroes")),
-                    hit(
+                    searchHit(ROOT_INDEX, "/", mapOf(ENTITY_PATH_FIELD_NAME to "/", "name" to "Super Heroes")),
+                    searchHit(
                         PERSON_INDEX, PERSON_PATH, mapOf(
                             ENTITY_PATH_FIELD_NAME to PERSON_PATH,
                             "id" to PERSON_ID,
@@ -55,19 +51,19 @@ class GetTests {
                             "is_hero" to false
                         )
                     ),
-                    hit(
+                    searchHit(
                         KEYLESS_INDEX, KEYLESS_PATH, mapOf(
                             ENTITY_PATH_FIELD_NAME to KEYLESS_PATH,
                             "name" to "Clark's keyless data"
                         )
                     ),
-                    hit(
+                    searchHit(
                         KEYLESS_CHILD_INDEX, KEYLESS_CHILD_PATH, mapOf(
                             ENTITY_PATH_FIELD_NAME to KEYLESS_CHILD_PATH,
                             "name" to "keyless grandchild"
                         )
                     ),
-                    hit(
+                    searchHit(
                         KEYED_CHILD_INDEX, KEYED_CHILD_PATH, mapOf(
                             ENTITY_PATH_FIELD_NAME to KEYED_CHILD_PATH,
                             "name" to "keyed grandchild",
@@ -109,7 +105,7 @@ class GetTests {
     fun `get returns client error for hit missing entity_path_`() {
         val transport = FakeElasticsearchTransport()
         transport.searchHandler = {
-            searchResponse(listOf(hit(PERSON_INDEX, "orphan-1", mapOf("first_name" to "Orphan"))))
+            searchResponse(listOf(searchHit(PERSON_INDEX, "orphan-1", mapOf("first_name" to "Orphan"))))
         }
         val client = ElasticsearchClient(transport)
 
@@ -129,7 +125,7 @@ class GetTests {
         transport.searchHandler = {
             searchResponse(
                 listOf(
-                    hit(
+                    searchHit(
                         PERSON_INDEX, PERSON_PATH, mapOf(
                             ENTITY_PATH_FIELD_NAME to PERSON_PATH,
                             "id" to PERSON_ID,
@@ -157,8 +153,8 @@ class GetTests {
         transport.searchHandler = {
             searchResponse(
                 listOf(
-                    hit(ROOT_INDEX, "/", mapOf(ENTITY_PATH_FIELD_NAME to "/", "name" to "Super Heroes")),
-                    hit(PERSON_INDEX, "orphan-1", mapOf("first_name" to "Orphan"))
+                    searchHit(ROOT_INDEX, "/", mapOf(ENTITY_PATH_FIELD_NAME to "/", "name" to "Super Heroes")),
+                    searchHit(PERSON_INDEX, "orphan-1", mapOf("first_name" to "Orphan"))
                 )
             )
         }
@@ -246,13 +242,6 @@ class GetTests {
         return ElasticsearchException("simulated search failure", errorResponse)
     }
 }
-
-/** Builds a search hit for the given index, id and `_source` map. */
-private fun hit(index: String, id: String, source: Map<String, Any?>): Hit<JsonData> =
-    Hit.of { builder ->
-        builder.index(index).id(id).source(JsonData.fromJson(objectMapper.writeValueAsString(source)))
-        builder
-    }
 
 /** Runs [block] with stdout and stderr captured, returning everything written. */
 private fun captureOutput(block: () -> Unit): String {

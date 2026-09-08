@@ -4,7 +4,9 @@ import org.treeWare.elasticsearch.document.DocumentOperation
 import org.treeWare.elasticsearch.index.ENTITY_PATH_FIELD_NAME
 import org.treeWare.elasticsearch.operator.delegate.ElasticsearchSetDelegate
 import org.treeWare.model.core.*
+import org.treeWare.model.operator.EntityDelegateRegistry
 import org.treeWare.model.operator.Response
+import org.treeWare.model.operator.SetEntityDelegate
 
 /**
  * Creates per-entity-instance document operations from a set-model, one per
@@ -23,13 +25,19 @@ import org.treeWare.model.operator.Response
  * - Fields with null values are omitted from the source map.
  *
  * @param model The set-model (with `set` aux values) to be stored in Elasticsearch.
+ * @param setEntityDelegates Single-value entity delegates (e.g. geo-point);
+ * compositions with a registered delegate are encoded inline, others must not
+ * appear (each entity instance is stored as its own document).
  * @return The document operations with deletes before creates and updates;
  * creates and updates are in model-traversal order.
  * @throws IllegalStateException if the set traversal reports errors.
  */
-fun createDocumentRequests(model: EntityModel): List<DocumentOperation> {
-    val setDelegate = ElasticsearchSetDelegate()
-    when (val response = org.treeWare.model.operator.set(model, setDelegate, null)) {
+fun createDocumentRequests(
+    model: EntityModel,
+    setEntityDelegates: EntityDelegateRegistry<SetEntityDelegate>? = null
+): List<DocumentOperation> {
+    val setDelegate = ElasticsearchSetDelegate(setEntityDelegates)
+    when (val response = org.treeWare.model.operator.set(model, setDelegate, setEntityDelegates)) {
         Response.Success -> Unit
         is Response.ErrorList -> throw IllegalStateException(
             "Unable to generate document requests: " +

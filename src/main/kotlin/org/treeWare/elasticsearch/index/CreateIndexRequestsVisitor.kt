@@ -3,11 +3,14 @@ package org.treeWare.elasticsearch.index
 import co.elastic.clients.elasticsearch._types.mapping.Property
 import co.elastic.clients.elasticsearch._types.mapping.TypeMapping
 import co.elastic.clients.elasticsearch.indices.CreateIndexRequest
+import org.treeWare.elasticsearch.operator.delegate.ElasticsearchMappingEntityDelegate
 import org.treeWare.metaModel.FieldType
 import org.treeWare.metaModel.getFieldTypeMeta
 import org.treeWare.metaModel.getMetaName
 import org.treeWare.metaModel.traversal.AbstractLeader1MetaModelVisitor
 import org.treeWare.model.core.EntityModel
+import org.treeWare.model.core.getMetaModelResolved
+import org.treeWare.model.operator.EntityDelegateRegistry
 import org.treeWare.model.traversal.TraversalAction
 
 /**
@@ -17,7 +20,9 @@ import org.treeWare.model.traversal.TraversalAction
  */
 const val ENTITY_PATH_FIELD_NAME = "entity_path_"
 
-class CreateIndexRequestsVisitor : AbstractLeader1MetaModelVisitor<TraversalAction>(TraversalAction.CONTINUE) {
+class CreateIndexRequestsVisitor(
+    private val mappingEntityDelegates: EntityDelegateRegistry<ElasticsearchMappingEntityDelegate>? = null
+) : AbstractLeader1MetaModelVisitor<TraversalAction>(TraversalAction.CONTINUE) {
     val indexRequests = mutableListOf<CreateIndexRequest>()
     private var currentEntityName: String? = null
     private var currentTypeMappingBuilder: TypeMapping.Builder? = null
@@ -35,8 +40,14 @@ class CreateIndexRequestsVisitor : AbstractLeader1MetaModelVisitor<TraversalActi
         val fieldName = getMetaName(leaderFieldMeta1)
         val fieldType = getFieldTypeMeta(leaderFieldMeta1) ?: return TraversalAction.CONTINUE
         // Compositions are skipped: each entity instance is stored as its own
-        // document in its entity's dedicated index.
-        if (fieldType == FieldType.COMPOSITION) return TraversalAction.CONTINUE
+        // document in its entity's dedicated index. Compositions with a
+        // registered mapping delegate are stored inline instead, so they are
+        // mapped with the delegate.
+        if (fieldType == FieldType.COMPOSITION) {
+            val mappingDelegate = findMappingDelegate(leaderFieldMeta1)
+            if (mappingDelegate != null) builder.properties(fieldName) { mappingDelegate.mapProperty(it) }
+            return TraversalAction.CONTINUE
+        }
 
         builder.properties(fieldName) { p: Property.Builder ->
             when (fieldType) {
@@ -70,6 +81,13 @@ class CreateIndexRequestsVisitor : AbstractLeader1MetaModelVisitor<TraversalActi
             }
         }
         return TraversalAction.CONTINUE
+    }
+
+    /** Finds the mapping delegate for a composition field (null when stored as its own document). */
+    private fun findMappingDelegate(fieldMeta: EntityModel): ElasticsearchMappingEntityDelegate? {
+        val compositionMeta = getMetaModelResolved(fieldMeta)?.compositionMeta ?: return null
+        val entityFullName = getMetaModelResolved(compositionMeta)?.fullName ?: return null
+        return mappingEntityDelegates?.get(entityFullName)
     }
 
     override fun leaveEntityMeta(leaderEntityMeta1: EntityModel) {

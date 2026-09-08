@@ -2,7 +2,9 @@ package org.treeWare.elasticsearch.operator
 
 import co.elastic.clients.elasticsearch.ElasticsearchClient
 import org.lighthousegames.logging.logging
+import org.treeWare.elasticsearch.operator.delegate.ElasticsearchMappingEntityDelegate
 import org.treeWare.model.core.EntityModel
+import org.treeWare.model.operator.EntityDelegateRegistry
 
 private val logger = logging()
 
@@ -16,13 +18,15 @@ private val logger = logging()
  * @param client Elasticsearch client used to issue the create-index requests.
  * @param metaModel The meta-model to create indices for.
  * @param logRequests When true, each create-index request is logged before it is issued.
+ * @param mappingEntityDelegates Mapping delegates for compositions stored inline (e.g. geo-point).
  */
 fun createIndices(
     client: ElasticsearchClient,
     metaModel: EntityModel,
-    logRequests: Boolean = false
+    logRequests: Boolean = false,
+    mappingEntityDelegates: EntityDelegateRegistry<ElasticsearchMappingEntityDelegate>? = null
 ) {
-    val requests = createIndexRequests(metaModel)
+    val requests = createIndexRequests(metaModel, mappingEntityDelegates)
     requests.forEach { request ->
         if (logRequests) logger.info { "Create index: ${request.index()}" }
         try {

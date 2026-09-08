@@ -2,8 +2,14 @@ package org.treeWare.elasticsearch.operator
 
 import co.elastic.clients.elasticsearch.indices.CreateIndexRequest
 import org.treeWare.elasticsearch.index.CreateIndexRequestsVisitor
+import org.treeWare.elasticsearch.operator.delegate.ElasticsearchMappingEntityDelegate
 import org.treeWare.metaModel.traversal.metaModelForEach
 import org.treeWare.model.core.EntityModel
+import org.treeWare.model.operator.EntityDelegateRegistry
+import org.treeWare.model.operator.OperatorId
+
+/** Operator ID for mapping-generation entity delegates (the DDL-generation analog). */
+object CreateIndexRequestsOperatorId : OperatorId<ElasticsearchMappingEntityDelegate>
 
 /**
  * Generates a list of CreateIndexRequest instances for all entities in the meta-model.
@@ -19,10 +25,15 @@ import org.treeWare.model.core.EntityModel
  * numbers, `boolean`, `date`, `binary`).
  *
  * @param metaModel The meta-model to process.
+ * @param mappingEntityDelegates Mapping delegates for compositions stored inline
+ * (e.g. geo-point); other compositions are skipped.
  * @return A list of CreateIndexRequest instances, one for each entity in the meta-model.
  */
-fun createIndexRequests(metaModel: EntityModel): List<CreateIndexRequest> {
-    val visitor = CreateIndexRequestsVisitor()
+fun createIndexRequests(
+    metaModel: EntityModel,
+    mappingEntityDelegates: EntityDelegateRegistry<ElasticsearchMappingEntityDelegate>? = null
+): List<CreateIndexRequest> {
+    val visitor = CreateIndexRequestsVisitor(mappingEntityDelegates)
     metaModelForEach(metaModel, visitor)
     return visitor.indexRequests
 }
