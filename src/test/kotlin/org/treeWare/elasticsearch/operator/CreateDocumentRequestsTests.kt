@@ -16,7 +16,8 @@ internal val SET_INPUT_FILES = listOf(
     "es_set_create.json",
     "es_set_update.json",
     "es_set_delete.json",
-    "es_set_create_keyless.json"
+    "es_set_create_keyless.json",
+    "es_set_mixed.json"
 )
 
 class CreateDocumentRequestsTests {
