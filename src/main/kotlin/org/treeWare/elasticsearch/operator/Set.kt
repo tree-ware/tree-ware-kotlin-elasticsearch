@@ -27,9 +27,8 @@ private val sourceMapper = ObjectMapper()
  * mirroring MySQL `set` (which issues all set-commands over one connection).
  *
  * Document operations come from [createDocumentRequests]: one per entity
- * instance, with the document `_id` set to the entity path. Deletes are issued
- * before creates and updates (the Elasticsearch analog of
- * `MySqlSetDelegate` command ordering); creates and updates keep
+ * instance, with the document `_id` set to the entity path. They arrive
+ * ordered (deletes before creates and updates); creates and updates keep
  * model-traversal order.
  *
  * - A model with no set-aux values produces no operations: returns
@@ -57,21 +56,18 @@ fun set(
 ): Response {
     val operations = createDocumentRequests(model)
     if (operations.isEmpty()) return Response.Success
-    // Deletes first so that stale documents cannot shadow recreated ones;
-    // creates and updates keep traversal order after them.
-    val ordered = operations.filterIsInstance<Delete>() + operations.filter { it !is Delete }
-    val bulkRequest = toBulkRequest(ordered)
-    if (logRequests) ordered.forEach { logger.info { "Bulk operation: ${describeOperation(it)}" } }
+    val bulkRequest = toBulkRequest(operations)
+    if (logRequests) operations.forEach { logger.info { "Bulk operation: ${describeOperation(it)}" } }
     try {
         val bulkResponse = client.bulk(bulkRequest)
-        return toSetResponse(ordered, bulkResponse)
+        return toSetResponse(operations, bulkResponse)
     } catch (e: ElasticsearchException) {
         val status = e.status()
         logger.error { "Bulk request failed with status $status" }
         val reason = e.error()?.reason()?.takeIf { it.isNotBlank() } ?: "status $status"
         return bulkRequestError(status, reason)
     } catch (e: IOException) {
-        logger.error { "Exception for bulk request with ${ordered.size} operations" }
+        logger.error { "Exception for bulk request with ${operations.size} operations" }
         val reason = e.message?.takeIf { it.isNotBlank() } ?: "transport error"
         return bulkRequestError(null, reason)
     }

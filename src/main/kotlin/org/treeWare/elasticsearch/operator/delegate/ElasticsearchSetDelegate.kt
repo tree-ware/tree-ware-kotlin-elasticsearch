@@ -24,7 +24,15 @@ import org.treeWare.model.operator.set.aux.SetAux
 import org.treeWare.util.encodeBase64
 
 internal class ElasticsearchSetDelegate : SetDelegate {
-    val operations = mutableListOf<DocumentOperation>()
+    // NOTE: the order of operations is important: deletes are issued before
+    // creates and updates so that stale documents cannot shadow recreated
+    // ones (the Elasticsearch analog of `MySqlSetDelegate` command ordering).
+    // Creates and updates keep model-traversal order.
+    val operations: List<DocumentOperation>
+        get() = deleteOperations + createUpdateOperations
+
+    private val deleteOperations = mutableListOf<DocumentOperation>()
+    private val createUpdateOperations = mutableListOf<DocumentOperation>()
 
     override fun begin(): Response = Response.Success
 
@@ -49,7 +57,7 @@ internal class ElasticsearchSetDelegate : SetDelegate {
                 keys.forEach { addField(source, entityPath, it) }
                 associations.forEach { addField(source, entityPath, it) }
                 other.forEach { addField(source, entityPath, it) }
-                operations.add(DocumentOperation.Create(index, entityPath, source))
+                createUpdateOperations.add(DocumentOperation.Create(index, entityPath, source))
             }
             // Only the updated fields are sent, and they are merged into the
             // existing document (never replacing it). Keys and the entity path
@@ -59,9 +67,9 @@ internal class ElasticsearchSetDelegate : SetDelegate {
                 val partialSource = mutableMapOf<String, Any?>()
                 associations.forEach { addField(partialSource, entityPath, it) }
                 other.forEach { addField(partialSource, entityPath, it) }
-                operations.add(DocumentOperation.Update(index, entityPath, partialSource))
+                createUpdateOperations.add(DocumentOperation.Update(index, entityPath, partialSource))
             }
-            SetAux.DELETE -> operations.add(DocumentOperation.Delete(index, entityPath))
+            SetAux.DELETE -> deleteOperations.add(DocumentOperation.Delete(index, entityPath))
         }
         return Response.Success
     }

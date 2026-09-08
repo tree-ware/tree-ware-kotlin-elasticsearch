@@ -8,7 +8,8 @@ import org.treeWare.model.operator.Response
 
 /**
  * Creates per-entity-instance document operations from a set-model, one per
- * entity in traversal order. This is the Elasticsearch analog of MySQL DML
+ * entity. Deletes come before creates and updates; creates and updates are
+ * in traversal order. This is the Elasticsearch analog of MySQL DML
  * generation: pure request generation with no client interaction.
  *
  * - `CREATE` entities produce [org.treeWare.elasticsearch.document.DocumentOperation.Create] with a source map
@@ -22,7 +23,8 @@ import org.treeWare.model.operator.Response
  * - Fields with null values are omitted from the source map.
  *
  * @param model The set-model (with `set` aux values) to be stored in Elasticsearch.
- * @return The document operations in model-traversal order.
+ * @return The document operations with deletes before creates and updates;
+ * creates and updates are in model-traversal order.
  * @throws IllegalStateException if the set traversal reports errors.
  */
 fun createDocumentRequests(model: EntityModel): List<DocumentOperation> {
