@@ -2,8 +2,13 @@ package org.treeWare.elasticsearch.testutil
 
 import co.elastic.clients.elasticsearch.core.BulkRequest
 import co.elastic.clients.elasticsearch.core.BulkResponse
+import co.elastic.clients.elasticsearch.core.SearchRequest
+import co.elastic.clients.elasticsearch.core.SearchResponse
+import co.elastic.clients.elasticsearch.core.search.Hit
+import co.elastic.clients.elasticsearch.core.search.TotalHitsRelation
 import co.elastic.clients.elasticsearch.indices.CreateIndexRequest
 import co.elastic.clients.elasticsearch.indices.CreateIndexResponse
+import co.elastic.clients.json.JsonData
 import co.elastic.clients.json.JsonpMapper
 import co.elastic.clients.json.SimpleJsonpMapper
 import co.elastic.clients.transport.ElasticsearchTransport
@@ -19,6 +24,7 @@ import java.util.function.Function
  * - create-index requests with an acknowledged [co.elastic.clients.elasticsearch.indices.CreateIndexResponse].
  * - bulk requests with [bulkHandler] when set, else with a success response
  * (one `200` item per operation, mirroring its type, index and id).
+ * - search requests with [searchHandler] when set, else with an empty-hits response.
  * Requests of any other type get a best-effort answer: only the above responses
  * are supported, anything else throws [UnsupportedOperationException].
  *
@@ -27,10 +33,12 @@ import java.util.function.Function
  * @param failure When non-null, [performRequest] throws it instead of recording
  * and answering. Used to test request-level error mapping.
  * @param bulkHandler Answers bulk requests. Used to simulate per-item failures.
+ * @param searchHandler Answers search requests. Used to supply canned search hits.
  */
 class FakeElasticsearchTransport(
     var failure: Exception? = null,
-    var bulkHandler: ((BulkRequest) -> BulkResponse)? = null
+    var bulkHandler: ((BulkRequest) -> BulkResponse)? = null,
+    var searchHandler: ((SearchRequest) -> SearchResponse<JsonData>)? = null
 ) : ElasticsearchTransport {
     val requests = mutableListOf<Any?>()
 
@@ -51,8 +59,12 @@ class FakeElasticsearchTransport(
             @Suppress("UNCHECKED_CAST")
             return (bulkHandler?.invoke(request) ?: bulkSuccessResponse(request)) as ResponseT
         }
+        if (request is SearchRequest) {
+            @Suppress("UNCHECKED_CAST")
+            return (searchHandler?.invoke(request) ?: emptySearchResponse()) as ResponseT
+        }
         throw UnsupportedOperationException(
-            "FakeElasticsearchTransport supports only CreateIndexRequest and BulkRequest, got: $request"
+            "FakeElasticsearchTransport supports only CreateIndexRequest, BulkRequest and SearchRequest, got: $request"
         )
     }
 
@@ -81,3 +93,25 @@ class FakeElasticsearchTransport(
 
     override fun close() {}
 }
+
+/** A search response with no hits (the default answer for search requests). */
+internal fun emptySearchResponse(): SearchResponse<JsonData> = searchResponse(emptyList())
+
+/** A search response with the given hits (shards report full success). */
+internal fun searchResponse(hits: List<Hit<JsonData>>): SearchResponse<JsonData> =
+    SearchResponse.of { builder ->
+        builder.took(1L).timedOut(false)
+        builder.shards { shards ->
+            shards.total(1).successful(1).failed(0)
+            shards
+        }
+        builder.hits { hitsMetadata ->
+            hitsMetadata.total { total ->
+                total.value(hits.size.toLong()).relation(TotalHitsRelation.Eq)
+                total
+            }
+            hitsMetadata.hits(hits)
+            hitsMetadata
+        }
+        builder
+    }

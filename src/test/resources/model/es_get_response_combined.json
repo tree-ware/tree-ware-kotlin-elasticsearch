@@ -1,0 +1,21 @@
+{
+  "name": "Super Heroes",
+  "persons": [
+    {
+      "id": "cc477201-48ec-4367-83a4-7fdbd92f8a6f",
+      "first_name": "Clark",
+      "last_name": "Kent",
+      "is_hero": false,
+      "keyless": {
+        "name": "Clark's keyless data",
+        "keyless_child": {
+          "name": "keyless grandchild"
+        },
+        "keyed_child": {
+          "name": "keyed grandchild",
+          "other": 42
+        }
+      }
+    }
+  ]
+}
