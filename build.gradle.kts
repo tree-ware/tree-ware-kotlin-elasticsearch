@@ -37,14 +37,22 @@ dependencies {
     // Binds the slf4j facade used by lighthousegames logging so that
     // `logRequests = true` output is observable in tests.
     testImplementation("org.slf4j:slf4j-simple:2.0.16")
+    // Runs a single-node Elasticsearch for the `integrationTest`-tagged tests,
+    // mirroring tree-ware-kotlin-mysql's testcontainers-based MySQL tests.
+    testImplementation("org.testcontainers:elasticsearch:1.21.4")
+    // Low-level REST client backing `ElasticsearchClient` in integration tests
+    // (not transitively visible for compilation).
+    testImplementation("org.elasticsearch.client:elasticsearch-rest-client:$elasticsearchVersion")
 }
 
 tasks.test {
     useJUnitPlatform {
+        // Integration tests need a live Elasticsearch, so they are excluded
+        // unless explicitly included: plain `./gradlew test` runs unit tests
+        // only; `./gradlew test -DintegrationTests=include` runs live tests only.
         when (System.getProperty("integrationTests", "")) {
             "include" -> includeTags("integrationTest")
-            "exclude" -> excludeTags("integrationTest")
-            else -> {}
+            else -> excludeTags("integrationTest")
         }
     }
 }
