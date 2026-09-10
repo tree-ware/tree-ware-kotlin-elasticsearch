@@ -202,6 +202,7 @@ class IntegrationTests {
     /** Asserts the difference delete-model holds exactly Clark's never-stored secrets. */
     private fun assertDeleteModelHasOnlyUnstoredSecrets(deleteModel: EntityModel) {
         assertEquals(setOf("persons"), deleteModel.fields.keys, "Unexpected deleted top-level fields")
+        assertEquals(1, getCollectionField(deleteModel, "persons").values.size, "Expected exactly 1 deleted person")
         val deletedClark = singleEntity(deleteModel, "persons")
         assertEquals(CLARK_ID, getSingleString(deletedClark, "id"))
         assertEquals(
