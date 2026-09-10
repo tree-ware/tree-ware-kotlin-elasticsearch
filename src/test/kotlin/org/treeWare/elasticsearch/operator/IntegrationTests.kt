@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Tag
 import org.treeWare.elasticsearch.operator.delegate.registerElasticsearchOperatorEntityDelegates
 import org.treeWare.elasticsearch.test.ElasticsearchTestContainer
 import org.treeWare.metaModel.addressBookMetaModel
+import org.treeWare.metaModel.addressBookRootEntityFactory
 import org.treeWare.metaModel.addressBookRootEntityMeta
 import org.treeWare.model.assertMatchesJson
 import org.treeWare.model.core.AssociationModel
@@ -29,6 +30,7 @@ import org.treeWare.model.operator.GetEntityDelegate
 import org.treeWare.model.operator.GetOperatorId
 import org.treeWare.model.operator.OperatorEntityDelegateRegistry
 import org.treeWare.model.operator.Response
+import org.treeWare.model.operator.difference
 import org.treeWare.model.operator.SetEntityDelegate
 import org.treeWare.model.operator.SetOperatorId
 import org.treeWare.model.operator.set.aux.SET_AUX_NAME
@@ -37,6 +39,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 private const val CLARK_ID = "cc477201-48ec-4367-83a4-7fdbd92f8a6f"
 private const val LOIS_ID = "a8aacf55-7810-4b43-afe5-4344f25435fd"
@@ -73,7 +76,8 @@ class IntegrationTests {
             deleteIndices(client, indexNames)
             createIndices(client, addressBookMetaModel, mappingEntityDelegates = mappingDelegates())
 
-            val setResponse = set(decodeSetModel("es_set_create.json"), client, setEntityDelegates = setEntityDelegates)
+            val setModel = decodeSetModel("es_set_create.json")
+            val setResponse = set(setModel, client, setEntityDelegates = setEntityDelegates)
             assertEquals(Response.Success, setResponse)
             client.indices().refresh { it.index(indexNames) }
 
@@ -82,6 +86,7 @@ class IntegrationTests {
             assertLoisRoundTrip(client)
             assertRootAndHeroDetailsRoundTrip(client)
             assertRelationRoundTrip(client)
+            assertModelRoundTrip(client, setModel)
         } finally {
             deleteIndices(client, indexNames)
         }
@@ -172,6 +177,42 @@ class IntegrationTests {
             targetId.append(getSingleString(entity, "id"))
         }
         assertEquals(LOIS_ID, targetId.toString())
+    }
+
+    /**
+     * Full-tree round trip: a match-all search must reproduce the set model.
+     * Compared with the core `difference()` operator instead of JSON
+     * round-tripping. The only accepted loss is secrets that are never
+     * stored: Clark's unhashed-only password and unencrypted-only main
+     * secret are omitted from his document, so they appear in the
+     * difference delete-model and nowhere else.
+     */
+    private fun assertModelRoundTrip(client: ElasticsearchClient, setModel: EntityModel) {
+        val responseModel = MutableEntityModel(addressBookRootEntityMeta, null)
+        assertEquals(
+            Response.Success,
+            get("*:*", client, responseModel, getEntityDelegates = getEntityDelegates)
+        )
+        val diff = difference(setModel, responseModel, ::addressBookRootEntityFactory)
+        assertTrue(diff.createModel.isEmpty(), "Unexpected created fields in full-tree round trip")
+        assertTrue(diff.updateModel.isEmpty(), "Unexpected updated fields in full-tree round trip")
+        assertDeleteModelHasOnlyUnstoredSecrets(diff.deleteModel)
+    }
+
+    /** Asserts the difference delete-model holds exactly Clark's never-stored secrets. */
+    private fun assertDeleteModelHasOnlyUnstoredSecrets(deleteModel: EntityModel) {
+        assertEquals(setOf("persons"), deleteModel.fields.keys, "Unexpected deleted top-level fields")
+        val deletedClark = singleEntity(deleteModel, "persons")
+        assertEquals(CLARK_ID, getSingleString(deletedClark, "id"))
+        assertEquals(
+            setOf("id", "password", "main_secret"),
+            deletedClark.fields.keys,
+            "Unexpected deleted person fields"
+        )
+        val password = (deletedClark.getField("password") as SingleFieldModel).value as Password1wayModel
+        assertEquals("kryptonite", password.unhashed)
+        val secret = (deletedClark.getField("main_secret") as SingleFieldModel).value as Password2wayModel
+        assertEquals("Alien from Krypton", secret.unencrypted)
     }
 
     private fun decodeSetModel(inputFile: String): EntityModel {
