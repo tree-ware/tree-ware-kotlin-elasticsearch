@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import okio.Buffer
 import org.treeWare.elasticsearch.index.ENTITY_PATH_FIELD_NAME
 import org.treeWare.elasticsearch.index.getIndexName
+import org.treeWare.elasticsearch.util.getFieldDocumentName
 import org.treeWare.elasticsearch.document.DocumentOperation
 import org.treeWare.metaModel.FieldType
 import org.treeWare.model.core.AssociationModel
@@ -86,7 +87,9 @@ private fun ElasticsearchSetDelegate.addField(source: MutableMap<String, Any?>, 
     val singleField = field as? SingleFieldModel
         ?: throw IllegalStateException("Multi-valued field in entity $entityPath is not supported")
     val value = encodeFieldValue(entityPath, singleField) ?: return
-    source[getFieldName(singleField)] = value
+    // Composition-key leaves are stored under fully-qualified names (`city__name`) so they
+    // cannot collide with sibling field names; all other fields use their plain field name.
+    source[getFieldDocumentName(singleField)] = value
 }
 
 /** Encodes a single field value into a JSON-compatible document value. Returns null for null values. */

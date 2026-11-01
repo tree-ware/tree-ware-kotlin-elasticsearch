@@ -1,6 +1,14 @@
 {
   "mappings" : {
     "properties" : {
+      "city__country" : {
+        "type" : "text",
+        "fields" : {
+          "keyword" : {
+            "type" : "keyword"
+          }
+        }
+      },
       "water_body_name" : {
         "type" : "text",
         "fields" : {
@@ -12,8 +20,24 @@
       "is_coastal_city" : {
         "type" : "boolean"
       },
+      "city__name" : {
+        "type" : "text",
+        "fields" : {
+          "keyword" : {
+            "type" : "keyword"
+          }
+        }
+      },
       "entity_path_" : {
         "type" : "keyword"
+      },
+      "city__state" : {
+        "type" : "text",
+        "fields" : {
+          "keyword" : {
+            "type" : "keyword"
+          }
+        }
       },
       "info" : {
         "type" : "text",

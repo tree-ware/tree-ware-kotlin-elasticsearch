@@ -9,9 +9,9 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import okio.Buffer
 import org.lighthousegames.logging.logging
 import org.treeWare.elasticsearch.index.ENTITY_PATH_FIELD_NAME
+import org.treeWare.elasticsearch.util.getCompositionKeyLeafFieldName
 import org.treeWare.elasticsearch.operator.delegate.ElasticsearchGetEntityDelegate
 import org.treeWare.metaModel.FieldType
-import org.treeWare.metaModel.getFieldMeta
 import org.treeWare.metaModel.getFieldTypeMeta
 import org.treeWare.metaModel.getKeyFieldsMeta
 import org.treeWare.metaModel.getMetaName
@@ -350,6 +350,7 @@ private fun setResponseField(
         setKeyLeafField(entity, entityPath, fieldName, value, getEntityDelegates)
         return
     }
+
     when (getFieldType(field)) {
         // Compositions are stored as their own documents, never inline. A composition
         // value reaches here only if a single-value entity delegate is registered for it.
@@ -379,8 +380,11 @@ private fun setResponseField(
 }
 
 /**
- * Decodes a flattened composition-key leaf (e.g. `name` of a `city` key) into
- * the key composition. Throws when no composition key holds [fieldName].
+ * Decodes a flattened composition-key leaf (e.g. `city__name` for the `name` leaf
+ * of a `city` key) into the key composition. Key leaves are matched by their
+ * fully-qualified document names, so a bare leaf name (or a sibling field that
+ * happens to share it) never decodes into a key. Throws when [fieldName] is not
+ * a qualified key leaf of the entity.
  */
 private fun setKeyLeafField(
     entity: MutableEntityModel,
@@ -393,15 +397,14 @@ private fun setKeyLeafField(
         ?: throw IllegalStateException("Entity $entityPath has unknown field $fieldName")
     getKeyFieldsMeta(entityMeta).forEach { keyMeta ->
         if (getFieldTypeMeta(keyMeta) != FieldType.COMPOSITION) return@forEach
+        val keyName = getMetaName(keyMeta)
         val keyTargetMeta = getMetaModelResolved(keyMeta)?.compositionMeta ?: return@forEach
-        try {
-            getFieldMeta(keyTargetMeta, fieldName)
-        } catch (e: IllegalStateException) {
-            return@forEach
+        getKeyFieldsMeta(keyTargetMeta).forEach { leafMeta ->
+            if (getCompositionKeyLeafFieldName(keyName, getMetaName(leafMeta)) != fieldName) return@forEach
+            val keyEntity = getOrNewMutableSingleEntity(entity, keyName)
+            setResponseField(keyEntity, entityPath, getMetaName(leafMeta), value, getEntityDelegates)
+            return
         }
-        val keyEntity = getOrNewMutableSingleEntity(entity, getMetaName(keyMeta))
-        setResponseField(keyEntity, entityPath, fieldName, value, getEntityDelegates)
-        return
     }
     throw IllegalStateException("Entity $entityPath has unknown field $fieldName")
 }

@@ -121,6 +121,41 @@ class DelegateTests {
     }
 
     @Test
+    fun `composition-key leaves are mapped with fully-qualified names`() {
+        val indexRequests = createIndexRequests(addressBookMetaModel)
+        val cityInfoRequest = indexRequests.single { it.index() == CITY_INFO_INDEX }
+        val properties = assertNotNull(cityInfoRequest.mappings()?.properties())
+
+        listOf("city__name", "city__state", "city__country").forEach { qualifiedName ->
+            val property = assertNotNull(
+                properties[qualifiedName],
+                "Missing $qualifiedName mapping in $CITY_INFO_INDEX"
+            )
+            assertTrue(property.isText, "$qualifiedName must map to text, got: $property")
+        }
+        assertNull(properties["city"], "Composition key must not be mapped inline in $CITY_INFO_INDEX")
+        assertTrue(
+            properties.keys.none { it == "name" || it == "state" || it == "country" },
+            "Bare key-leaf names must not be mapped in $CITY_INFO_INDEX: ${properties.keys}"
+        )
+    }
+
+    @Test
+    fun `set stores composition-key leaves under fully-qualified names`() {
+        val operations = createDocumentRequests(decodeSetModel("es_set_create.json"))
+
+        val cityInfo = operations.filterIsInstance<DocumentOperation.Create>()
+            .single { it.index == CITY_INFO_INDEX }
+        assertEquals("New York City", cityInfo.source["city__name"])
+        assertEquals("New York", cityInfo.source["city__state"])
+        assertEquals("United States of America", cityInfo.source["city__country"])
+        assertTrue(
+            cityInfo.source.keys.none { it == "name" || it == "state" || it == "country" },
+            "Bare key-leaf names must not collide with sibling fields: ${cityInfo.source.keys}"
+        )
+    }
+
+    @Test
     fun `get with delegates decodes geo-point into composition`() {
         val transport = FakeElasticsearchTransport()
         transport.searchHandler = {
@@ -129,10 +164,11 @@ class DelegateTests {
                     searchHit(
                         CITY_INFO_INDEX, CITY_PATH, mapOf(
                             ENTITY_PATH_FIELD_NAME to CITY_PATH,
-                            // Composition keys are stored flattened at the top level.
-                            "name" to "New York City",
-                            "state" to "New York",
-                            "country" to "United States of America",
+                            // Composition keys are stored flattened at the top level under
+                            // fully-qualified names.
+                            "city__name" to "New York City",
+                            "city__state" to "New York",
+                            "city__country" to "United States of America",
                             "info" to "One of the most populous major cities in USA",
                             "is_coastal_city" to true,
                             "water_body_name" to "Atlantic Ocean",
@@ -169,6 +205,35 @@ class DelegateTests {
         val client = ElasticsearchClient(transport)
 
         val response = get("Atlantic", client, MutableEntityModel(addressBookRootEntityMeta, null))
+
+        val errorList = assertIs<Response.ErrorList>(response)
+        assertEquals(ErrorCode.CLIENT_ERROR, errorList.errorCode)
+        assertEquals(1, errorList.errorList.size)
+        assertEquals(CITY_PATH, errorList.errorList.single().path)
+    }
+
+    @Test
+    fun `get reports unqualified composition-key leaf as client error`() {
+        // Bare leaf names no longer decode into composition keys: a top-level
+        // `name` field in a city_info document matches no sibling field and no
+        // qualified key leaf, so it is a client error rather than a silent
+        // collision with the `city__name` key leaf.
+        val transport = FakeElasticsearchTransport()
+        transport.searchHandler = {
+            searchResponse(
+                listOf(
+                    searchHit(
+                        CITY_INFO_INDEX, CITY_PATH, mapOf(
+                            ENTITY_PATH_FIELD_NAME to CITY_PATH,
+                            "name" to "New York City"
+                        )
+                    )
+                )
+            )
+        }
+        val client = ElasticsearchClient(transport)
+
+        val response = get("New York", client, MutableEntityModel(addressBookRootEntityMeta, null))
 
         val errorList = assertIs<Response.ErrorList>(response)
         assertEquals(ErrorCode.CLIENT_ERROR, errorList.errorCode)

@@ -15,8 +15,9 @@ import org.treeWare.model.operator.SetEntityDelegate
  * generation: pure request generation with no client interaction.
  *
  * - `CREATE` entities produce [org.treeWare.elasticsearch.document.DocumentOperation.Create] with a source map
- * containing [ENTITY_PATH_FIELD_NAME], key fields and all other single-valued
- * fields of the entity. Composition fields are skipped: each entity instance
+ * containing [ENTITY_PATH_FIELD_NAME], key fields (composition-key leaves stored under fully-qualified
+ * `<composition-key-field>__<leaf>` names so they cannot collide with sibling fields) and all other
+ * single-valued fields of the entity. Composition fields are skipped: each entity instance
  * is stored as its own document in its entity's dedicated index.
  * - `UPDATE` entities produce [org.treeWare.elasticsearch.document.DocumentOperation.Update] with a partial source
  * map containing only the fields being updated, so the existing document is

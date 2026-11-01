@@ -110,12 +110,12 @@
   "index" : "org.tree_ware.test.address_book.city__address_book_city_info",
   "op" : "create",
   "source" : {
-    "country" : "United States of America",
+    "city__country" : "United States of America",
+    "city__name" : "New York City",
+    "city__state" : "New York",
     "entity_path_" : "/cities/New York City/New York/United States of America",
     "info" : "One of the most populous major cities in USA",
     "is_coastal_city" : true,
-    "name" : "New York City",
-    "state" : "New York",
     "water_body_name" : "Atlantic Ocean"
   }
 }, {
