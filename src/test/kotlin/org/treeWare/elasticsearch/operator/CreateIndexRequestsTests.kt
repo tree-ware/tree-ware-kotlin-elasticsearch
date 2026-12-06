@@ -1,11 +1,33 @@
 package org.treeWare.elasticsearch.operator
 
 import org.treeWare.elasticsearch.index.ENTITY_PATH_FIELD_NAME
+import org.treeWare.elasticsearch.index.getIndexName
 import org.treeWare.elasticsearch.testutil.JsonTestUtils
+import org.treeWare.elasticsearch.testutil.delegateRegistries
+import org.treeWare.elasticsearch.testutil.mappingDelegates
 import org.treeWare.metaModel.addressBookMetaModel
+import org.treeWare.metaModel.getFullName
+import org.treeWare.metaModel.traversal.AbstractLeader1MetaModelVisitor
+import org.treeWare.metaModel.traversal.metaModelForEach
+import org.treeWare.model.core.EntityModel
+import org.treeWare.model.traversal.TraversalAction
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+
+private class EntityMetaCollector : AbstractLeader1MetaModelVisitor<TraversalAction>(TraversalAction.CONTINUE) {
+    val entityMetas = mutableListOf<EntityModel>()
+    override fun visitEntityMeta(leaderEntityMeta1: EntityModel): TraversalAction {
+        entityMetas.add(leaderEntityMeta1)
+        return TraversalAction.CONTINUE
+    }
+}
+
+private fun addressBookEntityMetas(): List<EntityModel> {
+    val collector = EntityMetaCollector()
+    metaModelForEach(addressBookMetaModel, collector)
+    return collector.entityMetas
+}
 
 class CreateIndexRequestsTests {
     @Test
@@ -79,5 +101,44 @@ class CreateIndexRequestsTests {
             }
         }
         assertEquals(emptyList(), missingGoldenFiles, "Missing golden mapping JSON resources: $missingGoldenFiles")
+    }
+
+    @Test
+    fun `index names mirror entity full names exactly once`() {
+        val entityMetas = addressBookEntityMetas()
+        val requests = createIndexRequests(addressBookMetaModel)
+        val expectedNames = entityMetas.map { getIndexName(it) }
+
+        assertEquals(entityMetas.size, requests.size)
+        assertEquals(expectedNames.size, expectedNames.toSet().size, "Duplicate index names")
+        assertEquals(expectedNames.toSet(), requests.map { it.index() }.toSet())
+        expectedNames.forEach { name ->
+            assertTrue('_' in name || name.isNotEmpty(), "Empty index name")
+            assertTrue('/' !in name, "Index name must not contain slashes: $name")
+            assertTrue("__" in name, "Index name must join package and entity: $name")
+        }
+        // `getIndexName` is the single definition of the naming scheme.
+        entityMetas.forEach { meta ->
+            val fullName = getFullName(meta) ?: error("Entity meta-model is not resolved")
+            assertEquals(fullName.removePrefix("/").replace("/", "__"), getIndexName(meta))
+        }
+    }
+
+    @Test
+    fun `every mapping carries entity_path_ as a keyword`() {
+        listOf(null, mappingDelegates(delegateRegistries())).forEach { delegates ->
+            createIndexRequests(addressBookMetaModel, delegates).forEach { request ->
+                val properties = request.mappings()?.properties() ?: emptyMap()
+                assertTrue(
+                    properties.containsKey(ENTITY_PATH_FIELD_NAME),
+                    "Missing $ENTITY_PATH_FIELD_NAME in index: ${request.index()}"
+                )
+                assertEquals(
+                    true,
+                    properties[ENTITY_PATH_FIELD_NAME]?.isKeyword,
+                    "Field $ENTITY_PATH_FIELD_NAME must be a keyword in index: ${request.index()}"
+                )
+            }
+        }
     }
 }

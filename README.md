@@ -49,12 +49,9 @@ get(search, client, responseModel, getEntityDelegates = registry.get(GetOperator
 ## Testing
 
 - Unit tests run without Elasticsearch: `./gradlew test`.
-- Live round-trip tests (`IntegrationTests`, tagged `integrationTest`) start
-  their own single-node Elasticsearch 9.0.3 via testcontainers (needs Docker;
-  the image is pulled automatically):
+- Live round-trip tests (tagged `integrationTest`) start their own single-node
+  Elasticsearch 9.0.3 via testcontainers (needs Docker; the image is pulled
+  automatically):
   ```shell
   ./gradlew test -DintegrationTests=include
   ```
-  They create indices, run a set → get round trip over the address-book model
-  (covering geo-point, passwords, blob, association, enumeration, and timestamp
-  fields), and delete the indices afterwards.
