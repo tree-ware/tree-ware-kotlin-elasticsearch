@@ -34,6 +34,10 @@ dependencies {
 
     testImplementation(libs.treeWareKotlinCoreTestFixtures)
     testImplementation(kotlin("test"))
+    // Property-based tests mirror tree-ware-kotlin-core conventions
+    // (kotest-property arbitrations + `runTest` for `checkAll`).
+    testImplementation("io.kotest:kotest-property:5.9.1")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.1")
     // Binds the slf4j facade used by lighthousegames logging so that
     // `logRequests = true` output is observable in tests.
     testImplementation("org.slf4j:slf4j-simple:2.0.16")

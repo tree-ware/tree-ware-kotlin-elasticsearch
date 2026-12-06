@@ -2,12 +2,10 @@ package org.treeWare.elasticsearch.operator
 
 import org.treeWare.elasticsearch.document.DocumentOperation
 import org.treeWare.elasticsearch.testutil.DocumentTestUtils
+import org.treeWare.elasticsearch.testutil.decodeSetModel
 import org.treeWare.metaModel.addressBookRootEntityMeta
 import org.treeWare.model.core.MutableEntityModel
 import org.treeWare.model.decodeJsonFileIntoEntity
-import org.treeWare.model.decoder.stateMachine.MultiAuxDecodingStateMachineFactory
-import org.treeWare.model.operator.set.aux.SET_AUX_NAME
-import org.treeWare.model.operator.set.aux.SetAuxStateMachine
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -21,9 +19,6 @@ internal val SET_INPUT_FILES = listOf(
 )
 
 class CreateDocumentRequestsTests {
-    private val auxDecodingFactory =
-        MultiAuxDecodingStateMachineFactory(SET_AUX_NAME to { SetAuxStateMachine(it) })
-
     @Test
     fun `Document operations match golden files`() {
         SET_INPUT_FILES.forEach { inputFile ->
@@ -43,13 +38,6 @@ class CreateDocumentRequestsTests {
         assertEquals(emptyList(), createDocumentRequests(model))
     }
 
-    private fun generateFor(inputFile: String): List<DocumentOperation> {
-        val model = MutableEntityModel(addressBookRootEntityMeta, null)
-        decodeJsonFileIntoEntity(
-            "model/$inputFile",
-            multiAuxDecodingStateMachineFactory = auxDecodingFactory,
-            entity = model
-        )
-        return createDocumentRequests(model)
-    }
+    private fun generateFor(inputFile: String): List<DocumentOperation> =
+        createDocumentRequests(decodeSetModel(inputFile))
 }

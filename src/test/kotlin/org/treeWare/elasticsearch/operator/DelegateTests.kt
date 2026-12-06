@@ -8,15 +8,13 @@ import org.treeWare.elasticsearch.operator.delegate.ElasticsearchMappingEntityDe
 import org.treeWare.elasticsearch.operator.delegate.ElasticsearchSetEntityDelegate
 import org.treeWare.elasticsearch.operator.delegate.registerElasticsearchOperatorEntityDelegates
 import org.treeWare.elasticsearch.testutil.FakeElasticsearchTransport
+import org.treeWare.elasticsearch.testutil.decodeSetModel
 import org.treeWare.elasticsearch.testutil.searchHit
 import org.treeWare.elasticsearch.testutil.searchResponse
 import org.treeWare.metaModel.addressBookMetaModel
 import org.treeWare.metaModel.addressBookRootEntityMeta
 import org.treeWare.model.assertMatchesJson
-import org.treeWare.model.core.EntityModel
 import org.treeWare.model.core.MutableEntityModel
-import org.treeWare.model.decodeJsonFileIntoEntity
-import org.treeWare.model.decoder.stateMachine.MultiAuxDecodingStateMachineFactory
 import org.treeWare.model.encoder.EncodePasswords
 import org.treeWare.model.operator.EntityDelegateRegistry
 import org.treeWare.model.operator.ErrorCode
@@ -26,8 +24,6 @@ import org.treeWare.model.operator.OperatorEntityDelegateRegistry
 import org.treeWare.model.operator.Response
 import org.treeWare.model.operator.SetEntityDelegate
 import org.treeWare.model.operator.SetOperatorId
-import org.treeWare.model.operator.set.aux.SET_AUX_NAME
-import org.treeWare.model.operator.set.aux.SetAuxStateMachine
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -52,9 +48,6 @@ class DelegateTests {
         operatorRegistry.get(GetOperatorId)
     private val mappingEntityDelegates: EntityDelegateRegistry<ElasticsearchMappingEntityDelegate>? =
         operatorRegistry.get(CreateIndexRequestsOperatorId)
-
-    private val auxDecodingFactory =
-        MultiAuxDecodingStateMachineFactory(SET_AUX_NAME to { SetAuxStateMachine(it) })
 
     @Test
     fun `registry contains geo-point delegates for mapping, set and get operators`() {
@@ -267,15 +260,5 @@ class DelegateTests {
         val error = errorList.errorList.single()
         assertEquals(personPath, error.path)
         assertTrue(error.error.contains("bogus_field"), "Missing field name: ${error.error}")
-    }
-
-    private fun decodeSetModel(inputFile: String): EntityModel {
-        val model = MutableEntityModel(addressBookRootEntityMeta, null)
-        decodeJsonFileIntoEntity(
-            "model/$inputFile",
-            multiAuxDecodingStateMachineFactory = auxDecodingFactory,
-            entity = model
-        )
-        return model
     }
 }
