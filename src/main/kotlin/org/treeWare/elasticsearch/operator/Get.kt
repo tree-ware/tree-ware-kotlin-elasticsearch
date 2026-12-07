@@ -153,9 +153,11 @@ private fun toSourceMap(source: JsonData, hitId: String?): Map<String, Any?> {
 /**
  * Locates the response entity for an entity path, creating intermediate
  * entities as needed. Path segments alternate between composition field names
- * and key values (one segment per flattened key field); keyless entities
- * contribute no key segments. Escaped (`\/`, `\\`, `\*`) characters in key
- * values are unescaped before matching.
+ * and key values (one segment per flattened key field) for set elements;
+ * single-field entities contribute no key segments and are matched by field
+ * name, with their keys decoded from `_source`. Keyless entities contribute
+ * no key segments. Escaped (`\/`, `\\`, `\*`) characters in key values are
+ * unescaped before matching.
  */
 internal fun getOrCreateEntity(root: MutableEntityModel, entityPath: String): MutableEntityModel {
     if (entityPath == "/") return root
@@ -173,20 +175,22 @@ internal fun getOrCreateEntity(root: MutableEntityModel, entityPath: String): Mu
         if (getFieldType(field) != FieldType.COMPOSITION) {
             throw IllegalStateException("Path $entityPath traverses non-composition field $fieldName")
         }
-        val compositionMeta = getCompositionEntityMeta(field)
-        val keyPaths = flattenedKeyPaths(compositionMeta)
-        if (index + keyPaths.size > segments.size) {
-            throw IllegalStateException("Path $entityPath has fewer key values than keys of field $fieldName")
-        }
-        val keyValues = segments.subList(index, index + keyPaths.size)
-        index += keyPaths.size
         current = when (field) {
             is MutableSingleFieldModel -> {
-                // Key segments of single compositions only address the entity;
-                // its values (including keys) come from `_source` when decoded.
+                // Single-field entities carry no key segments; their keys are
+                // ordinary values decoded from `_source` when the hit is applied.
                 field.getOrNewValue() as MutableEntityModel
             }
-            is MutableSetFieldModel -> getOrCreateSetEntity(field, entityPath, keyPaths, keyValues)
+            is MutableSetFieldModel -> {
+                val compositionMeta = getCompositionEntityMeta(field)
+                val keyPaths = flattenedKeyPaths(compositionMeta)
+                if (index + keyPaths.size > segments.size) {
+                    throw IllegalStateException("Path $entityPath has fewer key values than keys of field $fieldName")
+                }
+                val keyValues = segments.subList(index, index + keyPaths.size)
+                index += keyPaths.size
+                getOrCreateSetEntity(field, entityPath, keyPaths, keyValues)
+            }
             else -> throw IllegalStateException("Path $entityPath traverses unsupported field $fieldName")
         }
     }
