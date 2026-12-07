@@ -34,11 +34,11 @@
     "name" : "keyless grandchild"
   }
 }, {
-  "entity_path_" : "/persons/cc477201-48ec-4367-83a4-7fdbd92f8a6f/keyless/keyed_child/keyed grandchild",
+  "entity_path_" : "/persons/cc477201-48ec-4367-83a4-7fdbd92f8a6f/keyless/keyed_child",
   "index" : "org.tree_ware.test.address_book.keyless__keyed_child",
   "op" : "create",
   "source" : {
-    "entity_path_" : "/persons/cc477201-48ec-4367-83a4-7fdbd92f8a6f/keyless/keyed_child/keyed grandchild",
+    "entity_path_" : "/persons/cc477201-48ec-4367-83a4-7fdbd92f8a6f/keyless/keyed_child",
     "name" : "keyed grandchild",
     "other" : 42
   }

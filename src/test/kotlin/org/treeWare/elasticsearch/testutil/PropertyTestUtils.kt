@@ -11,8 +11,13 @@ import org.treeWare.elasticsearch.operator.delegate.registerElasticsearchOperato
 import org.treeWare.metaModel.FieldType
 import org.treeWare.metaModel.addressBookRootEntityFactory
 import org.treeWare.metaModel.addressBookRootEntityMeta
+import org.treeWare.metaModel.getResolvedRootMeta
+import org.treeWare.metaModel.newAddressBookMetaModel
+import org.treeWare.model.TestCipherV1
+import org.treeWare.model.TestHasherV1
 import org.treeWare.model.core.EntityModel
 import org.treeWare.model.core.MutableEntityModel
+import org.treeWare.model.core.MutableFieldModel
 import org.treeWare.model.core.MutableSetFieldModel
 import org.treeWare.model.core.Password1wayModel
 import org.treeWare.model.core.Password2wayModel
@@ -29,6 +34,8 @@ import org.treeWare.model.operator.OperatorEntityDelegateRegistry
 import org.treeWare.model.operator.difference
 import org.treeWare.model.operator.set.aux.SET_AUX_NAME
 import org.treeWare.model.operator.set.aux.SetAuxStateMachine
+import org.treeWare.model.random.ModelTreeConfig
+import org.treeWare.model.random.modelTree
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import java.io.ByteArrayOutputStream
@@ -99,6 +106,31 @@ internal fun captureOutput(block: () -> Unit): String {
 
 /** Random seeds for generating correlated random values inside one `checkAll` iteration. */
 internal fun seeds(): Arb<Long> = arbitrary { rs -> rs.random.nextLong() }
+
+/**
+ * Shared config generating random trees with hashed 1-way and encrypted 2-way
+ * passwords. Hashed/encrypted values round-trip through Elasticsearch, so the
+ * `equals()` operator can assert the full tree as-is (no unstored-secret
+ * allowance needed).
+ */
+internal val hashedConfig = ModelTreeConfig(hasher = TestHasherV1(), cipher = TestCipherV1())
+
+/**
+ * Shared root meta backing [hashedAddressBookTrees] and its response models.
+ * A singleton (rather than `addressBookTrees(config)` per call, which builds
+ * a fresh meta-model each time) so `old`, `new`, the `difference()` output
+ * and the `get()` response all share meta identity, which `equals()` requires.
+ */
+internal val hashedRootMeta =
+    newAddressBookMetaModel(hashedConfig.hasher, hashedConfig.cipher).metaModel
+        ?.let { getResolvedRootMeta(it) }
+        ?: throw IllegalStateException("Meta-model has validation errors")
+
+/** Root factory bound to [hashedRootMeta] (for `difference()` and `get()` responses). */
+internal fun hashedRootFactory(parent: MutableFieldModel?) = MutableEntityModel(hashedRootMeta, parent)
+
+/** Random valid trees sharing [hashedRootMeta], with hashed and encrypted passwords. */
+internal fun hashedAddressBookTrees(): Arb<MutableEntityModel> = Arb.modelTree(::hashedRootFactory, hashedConfig)
 
 /** Random canonical UUID string. */
 internal fun randomUuid(random: Random): String {

@@ -25,6 +25,7 @@ import org.treeWare.model.operator.Response
 import org.treeWare.model.operator.SetEntityDelegate
 import org.treeWare.model.operator.set.SetDelegate
 import org.treeWare.model.operator.set.aux.SetAux
+import org.treeWare.model.operator.set.aux.getSetAux
 import org.treeWare.util.encodeBase64
 
 internal class ElasticsearchSetDelegate(
@@ -68,11 +69,13 @@ internal class ElasticsearchSetDelegate(
             // Only the updated fields are sent, and they are merged into the
             // existing document (never replacing it). Keys and the entity path
             // are not part of the update: they address the document via its
-            // `_id`, which is immutable.
+            // `_id`, which is immutable. Single-field entity `_id`s carry no
+            // key segments (keys are ordinary field values), so key changes
+            // update the same document in place.
             SetAux.UPDATE -> {
                 val partialSource = mutableMapOf<String, Any?>()
-                associations.forEach { addField(partialSource, entityPath, it) }
-                other.forEach { addField(partialSource, entityPath, it) }
+                associations.forEach { addFieldForUpdate(partialSource, entityPath, it) }
+                other.forEach { addFieldForUpdate(partialSource, entityPath, it) }
                 createUpdateOperations.add(DocumentOperation.Update(index, entityPath, partialSource))
             }
             SetAux.DELETE -> deleteOperations.add(DocumentOperation.Delete(index, entityPath))
@@ -89,6 +92,45 @@ private fun ElasticsearchSetDelegate.addField(source: MutableMap<String, Any?>, 
     val value = encodeFieldValue(entityPath, singleField) ?: return
     // Composition-key leaves are stored under fully-qualified names (`city__name`) so they
     // cannot collide with sibling field names; all other fields use their plain field name.
+    source[getFieldDocumentName(singleField)] = value
+}
+
+/**
+ * Adds a field to an UPDATE partial source, preserving deletion markers.
+ *
+ * `Difference.toSetRequest()` nulls deleted single fields inside UPDATE parents.
+ * Core in-memory `set()` detaches those fields; Elasticsearch must remove them
+ * from the stored document instead of leaving stale values. Explicit `null`
+ * in the partial source merges to `null` in the fake transport (and to a null
+ * `_source` value in real Elasticsearch), which `get()` skips, so the response
+ * omits the field as `new` does. Valueless-but-present fields (e.g. unhashed
+ * passwords encoding to nothing, valueless associations) still encode to null
+ * without a null marker and are omitted as in CREATEs.
+ *
+ * Deleted delegated compositions (e.g. a removed geo-point) arrive as separate
+ * DELETE entities, which the traversal aborts (no separate document exists for
+ * inline values). Their deletion is expressed here by nulling the inline field
+ * in the parent update when the composition value carries a DELETE aux.
+ */
+private fun ElasticsearchSetDelegate.addFieldForUpdate(
+    source: MutableMap<String, Any?>,
+    entityPath: String,
+    field: FieldModel
+) {
+    val singleField = field as? SingleFieldModel
+        ?: throw IllegalStateException("Multi-valued field in entity $entityPath is not supported")
+    if (singleField.value == null) {
+        source[getFieldDocumentName(singleField)] = null
+        return
+    }
+    if (getFieldType(singleField) == FieldType.COMPOSITION) {
+        val compositionEntity = singleField.value as? EntityModel
+        if (compositionEntity != null && getSetAux(compositionEntity) == SetAux.DELETE) {
+            source[getFieldDocumentName(singleField)] = null
+            return
+        }
+    }
+    val value = encodeFieldValue(entityPath, singleField) ?: return
     source[getFieldDocumentName(singleField)] = value
 }
 
