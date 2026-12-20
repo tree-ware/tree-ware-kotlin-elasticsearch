@@ -7,9 +7,6 @@ import org.junit.jupiter.api.Tag
 import org.treeWare.elasticsearch.test.ElasticsearchTestContainer
 import org.treeWare.elasticsearch.testutil.delegateRegistries
 import org.treeWare.elasticsearch.testutil.deleteIndices
-import org.treeWare.elasticsearch.testutil.hashedAddressBookTrees
-import org.treeWare.elasticsearch.testutil.hashedRootFactory
-import org.treeWare.elasticsearch.testutil.hashedRootMeta
 import org.treeWare.metaModel.addressBookMetaModel
 import org.treeWare.model.core.MutableEntityModel
 import org.treeWare.model.operator.EntityDelegateRegistry
@@ -18,10 +15,14 @@ import org.treeWare.model.operator.GetOperatorId
 import org.treeWare.model.operator.Response
 import org.treeWare.model.operator.SetEntityDelegate
 import org.treeWare.model.operator.SetOperatorId
+import org.treeWare.model.operator.copy
 import org.treeWare.model.operator.difference
 import org.treeWare.model.operator.equals
 import org.treeWare.model.operator.set.aux.SetAux
 import org.treeWare.model.operator.set.aux.setSetAux
+import org.treeWare.model.random.hashedAddressBookRootEntityFactory
+import org.treeWare.model.random.hashedAddressBookRootEntityMeta
+import org.treeWare.model.random.hashedAddressBookTrees
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -70,10 +71,13 @@ class SetGetIntegrationProperties {
                 // Single-field entity `_id`s carry no key segments, so
                 // independently random single keys round-trip as ordinary
                 // field values.
-                setSetAux(old, SetAux.CREATE)
-                assertEquals(Response.Success, set(old, client, setEntityDelegates = setDelegates))
+                // Drawn trees are read-only; copy before mutating with aux.
+                val oldMutable = hashedAddressBookRootEntityFactory(null)
+                copy(old, oldMutable)
+                setSetAux(oldMutable, SetAux.CREATE)
+                assertEquals(Response.Success, set(oldMutable, client, setEntityDelegates = setDelegates))
 
-                val setRequest = difference(old, new, ::hashedRootFactory).toSetRequest()
+                val setRequest = difference(old, new, ::hashedAddressBookRootEntityFactory).toSetRequest()
                 assertEquals(Response.Success, set(setRequest, client, setEntityDelegates = setDelegates))
                 client.indices().refresh { it.index(indexNames) }
 
@@ -85,7 +89,7 @@ class SetGetIntegrationProperties {
     }
 
     private fun getAll(client: ElasticsearchClient): MutableEntityModel {
-        val responseModel = MutableEntityModel(hashedRootMeta, null)
+        val responseModel = MutableEntityModel(hashedAddressBookRootEntityMeta, null)
         assertEquals(Response.Success, get("*:*", client, responseModel, getEntityDelegates = getDelegates))
         return responseModel
     }
