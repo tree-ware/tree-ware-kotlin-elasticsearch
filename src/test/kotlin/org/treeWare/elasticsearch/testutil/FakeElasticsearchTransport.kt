@@ -2,6 +2,8 @@ package org.treeWare.elasticsearch.testutil
 
 import co.elastic.clients.elasticsearch.core.BulkRequest
 import co.elastic.clients.elasticsearch.core.BulkResponse
+import co.elastic.clients.elasticsearch.core.DeleteByQueryRequest
+import co.elastic.clients.elasticsearch.core.DeleteByQueryResponse
 import co.elastic.clients.elasticsearch.core.SearchRequest
 import co.elastic.clients.elasticsearch.core.SearchResponse
 import co.elastic.clients.elasticsearch.core.search.Hit
@@ -25,6 +27,7 @@ import java.util.function.Function
  * - bulk requests with [bulkHandler] when set, else with a success response
  * (one `200` item per operation, mirroring its type, index and id).
  * - search requests with [searchHandler] when set, else with an empty-hits response.
+ * - delete-by-query requests with a success response deleting nothing.
  * Requests of any other type get a best-effort answer: only the above responses
  * are supported, anything else throws [UnsupportedOperationException].
  *
@@ -63,8 +66,12 @@ class FakeElasticsearchTransport(
             @Suppress("UNCHECKED_CAST")
             return (searchHandler?.invoke(request) ?: emptySearchResponse()) as ResponseT
         }
+        if (request is DeleteByQueryRequest) {
+            @Suppress("UNCHECKED_CAST")
+            return emptyDeleteByQueryResponse() as ResponseT
+        }
         throw UnsupportedOperationException(
-            "FakeElasticsearchTransport supports only CreateIndexRequest, BulkRequest and SearchRequest, got: $request"
+            "FakeElasticsearchTransport supports only CreateIndexRequest, BulkRequest, SearchRequest and DeleteByQueryRequest, got: $request"
         )
     }
 
@@ -96,6 +103,17 @@ class FakeElasticsearchTransport(
 
 /** A search response with no hits (the default answer for search requests). */
 internal fun emptySearchResponse(): SearchResponse<JsonData> = searchResponse(emptyList())
+
+/** A delete-by-query response deleting nothing (the default answer for delete-by-query requests). */
+internal fun emptyDeleteByQueryResponse(): DeleteByQueryResponse = DeleteByQueryResponse.of { builder ->
+    builder.took(1L).timedOut(false)
+    builder.total(0L).deleted(0L)
+    builder.batches(0L).versionConflicts(0L).noops(0L)
+    builder.retries { it.bulk(0L).search(0L) }
+    builder.throttledMillis(0L).requestsPerSecond(-1.0F).throttledUntilMillis(0L)
+    builder.failures(emptyList())
+    builder
+}
 
 /** A search response with the given hits (shards report full success). */
 internal fun searchResponse(hits: List<Hit<JsonData>>): SearchResponse<JsonData> =

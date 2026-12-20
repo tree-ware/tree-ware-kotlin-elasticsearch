@@ -28,11 +28,16 @@ sealed interface DocumentOperation {
      * instance (Elasticsearch Update API). Only the fields being updated are
      * present in [partialSource]; all other stored fields are left untouched.
      * Unlike [Create], this never replaces the existing document.
+     *
+     * [tolerateMissing] marks updates produced by field-level DELETEs: the
+     * core `set()` operator treats deleting a missing entity as a no-op
+     * success, so a `404` for such an update is ignored instead of reported.
      */
     data class Update(
         override val index: String,
         override val entityPath: String,
-        val partialSource: Map<String, Any?>
+        val partialSource: Map<String, Any?>,
+        val tolerateMissing: Boolean = false
     ) : DocumentOperation
 
     /** Deletes the document for an entity instance. */

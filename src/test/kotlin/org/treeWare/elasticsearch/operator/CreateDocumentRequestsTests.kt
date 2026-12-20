@@ -1,6 +1,7 @@
 package org.treeWare.elasticsearch.operator
 
 import org.treeWare.elasticsearch.document.DocumentOperation
+import org.treeWare.elasticsearch.operator.DocumentRequests
 import org.treeWare.elasticsearch.testutil.DocumentTestUtils
 import org.treeWare.elasticsearch.testutil.decodeSetModel
 import org.treeWare.metaModel.addressBookRootEntityMeta
@@ -35,9 +36,9 @@ class CreateDocumentRequestsTests {
     fun `Model without set aux produces no operations`() {
         val model = MutableEntityModel(addressBookRootEntityMeta, null)
         decodeJsonFileIntoEntity("model/address_book_1.json", entity = model)
-        assertEquals(emptyList(), createDocumentRequests(model))
+        assertEquals(DocumentRequests(emptyList(), emptyList()), createDocumentRequests(model))
     }
 
     private fun generateFor(inputFile: String): List<DocumentOperation> =
-        createDocumentRequests(decodeSetModel(inputFile))
+        createDocumentRequests(decodeSetModel(inputFile)).operations
 }

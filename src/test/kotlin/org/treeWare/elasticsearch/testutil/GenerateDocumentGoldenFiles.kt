@@ -27,7 +27,7 @@ class GenerateDocumentGoldenFiles {
                 multiAuxDecodingStateMachineFactory = auxDecodingFactory,
                 entity = model
             )
-            val operations = createDocumentRequests(model)
+            val operations = createDocumentRequests(model).operations
             val pretty = DocumentTestUtils.toNormalizedJson(operations)
             Files.writeString(base.resolve(inputFile.replace(".json", "_documents.json")), pretty)
         }

@@ -2,6 +2,8 @@ package org.treeWare.elasticsearch.testutil
 
 import co.elastic.clients.elasticsearch.core.BulkRequest
 import co.elastic.clients.elasticsearch.core.BulkResponse
+import co.elastic.clients.elasticsearch.core.DeleteByQueryRequest
+import co.elastic.clients.elasticsearch.core.DeleteByQueryResponse
 import co.elastic.clients.elasticsearch.core.SearchRequest
 import co.elastic.clients.elasticsearch.core.SearchResponse
 import co.elastic.clients.elasticsearch.core.bulk.BulkOperation
@@ -20,6 +22,7 @@ import co.elastic.clients.json.SimpleJsonpMapper
 import co.elastic.clients.transport.ElasticsearchTransport
 import co.elastic.clients.transport.Endpoint
 import co.elastic.clients.transport.TransportOptions
+import org.treeWare.elasticsearch.index.ENTITY_PATH_FIELD_NAME
 import com.fasterxml.jackson.databind.ObjectMapper
 import java.util.concurrent.CompletableFuture
 import java.util.function.Function
@@ -40,6 +43,9 @@ import java.util.function.Function
  * - search requests return every stored document as a hit (no `query_string`
  * evaluation: `query_string` semantics stay covered by live
  * `SetGetIntegrationProperties`).
+ * - delete-by-query requests remove documents whose `entity_path_` starts
+ * with the request's prefix (only prefix queries on `entity_path_` are
+ * supported, mirroring what `set()` issues for dropped sets).
  */
 class InMemoryElasticsearchTransport : ElasticsearchTransport {
     val requests = mutableListOf<Any?>()
@@ -84,8 +90,12 @@ class InMemoryElasticsearchTransport : ElasticsearchTransport {
             @Suppress("UNCHECKED_CAST")
             return searchResponse(documents.map { (key, source) -> searchHit(key.first, key.second, source) }) as ResponseT
         }
+        if (request is DeleteByQueryRequest) {
+            @Suppress("UNCHECKED_CAST")
+            return applyDeleteByQuery(request) as ResponseT
+        }
         throw UnsupportedOperationException(
-            "InMemoryElasticsearchTransport supports only index-management, bulk and search requests, got: $request"
+            "InMemoryElasticsearchTransport supports only index-management, bulk, search and delete-by-query requests, got: $request"
         )
     }
 
@@ -141,6 +151,32 @@ class InMemoryElasticsearchTransport : ElasticsearchTransport {
     }
 
     override fun close() {}
+
+    /**
+     * Applies a delete-by-query request: removes documents in the request indices
+     * whose `entity_path_` starts with the request's prefix (only prefix queries
+     * on `entity_path_` are supported, mirroring what `set()` issues).
+     */
+    private fun applyDeleteByQuery(request: DeleteByQueryRequest): DeleteByQueryResponse {
+        val (field, pathPrefix) = deleteByQueryPrefix(request)
+        require(field == ENTITY_PATH_FIELD_NAME) {
+            "Only prefix queries on $ENTITY_PATH_FIELD_NAME are supported, got field: $field"
+        }
+        val removed = documents.keys.filter { key ->
+            request.index().contains(key.first) &&
+                (documents[key]?.get(ENTITY_PATH_FIELD_NAME) as? String)?.startsWith(pathPrefix) == true
+        }
+        removed.forEach { documents.remove(it) }
+        return DeleteByQueryResponse.of { builder ->
+            builder.took(1L).timedOut(false)
+            builder.total(removed.size.toLong()).deleted(removed.size.toLong())
+            builder.batches(1L).versionConflicts(0L).noops(0L)
+            builder.retries { it.bulk(0L).search(0L) }
+            builder.throttledMillis(0L).requestsPerSecond(-1.0F).throttledUntilMillis(0L)
+            builder.failures(emptyList())
+            builder
+        }
+    }
 }
 
 /** A `404` bulk item for an update/delete of a missing document. */
@@ -184,6 +220,29 @@ private fun BulkOperation.fullDocument(): JsonData = when (_kind()) {
 }
 
 private val objectMapper = ObjectMapper()
+
+/**
+ * Extracts the `(field, prefix)` of a delete-by-query prefix query by
+ * serializing it to JSON (e.g. `{"prefix":{"entity_path_":{"value":"..."}}}`).
+ * Only prefix queries are supported, mirroring what `set()` issues.
+ */
+private fun deleteByQueryPrefix(request: DeleteByQueryRequest): Pair<String, String> {
+    val query = requireNotNull(request.query()) { "Delete-by-query without a query is not supported" }
+    val buffer = java.io.StringWriter()
+    jakarta.json.spi.JsonProvider.provider().createGenerator(buffer).use { generator ->
+        query.serialize(generator, SimpleJsonpMapper())
+    }
+    @Suppress("UNCHECKED_CAST")
+    val root = objectMapper.readValue(buffer.toString(), Map::class.java) as Map<String, Any?>
+    @Suppress("UNCHECKED_CAST")
+    val prefix = root["prefix"] as? Map<String, Any?>
+        ?: throw IllegalArgumentException("Only prefix queries are supported, got: $root")
+    val (field, body) = prefix.entries.single()
+    @Suppress("UNCHECKED_CAST")
+    val value = (body as? Map<String, Any?>)?.get("value") as? String
+        ?: throw IllegalArgumentException("Prefix query without a value is not supported, got: $root")
+    return field to value
+}
 
 private fun JsonData.toMap(): Map<String, Any?> {
     @Suppress("UNCHECKED_CAST")

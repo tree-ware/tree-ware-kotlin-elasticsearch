@@ -1,12 +1,23 @@
 package org.treeWare.elasticsearch.operator
 
 import org.treeWare.elasticsearch.document.DocumentOperation
+import org.treeWare.elasticsearch.document.DroppedSet
 import org.treeWare.elasticsearch.index.ENTITY_PATH_FIELD_NAME
 import org.treeWare.elasticsearch.operator.delegate.ElasticsearchSetDelegate
 import org.treeWare.model.core.*
 import org.treeWare.model.operator.EntityDelegateRegistry
 import org.treeWare.model.operator.Response
 import org.treeWare.model.operator.SetEntityDelegate
+
+/**
+ * Document requests generated from a set-model: per-entity-instance bulk
+ * [operations] plus [droppedSets] (dropped compositions with no member
+ * identity, removed via delete-by-query instead of `_bulk`).
+ */
+data class DocumentRequests(
+    val operations: List<DocumentOperation>,
+    val droppedSets: List<DroppedSet>
+)
 
 /**
  * Creates per-entity-instance document operations from a set-model, one per
@@ -22,21 +33,27 @@ import org.treeWare.model.operator.SetEntityDelegate
  * - `UPDATE` entities produce [org.treeWare.elasticsearch.document.DocumentOperation.Update] with a partial source
  * map containing only the fields being updated, so the existing document is
  * merged rather than replaced.
- * - `DELETE` entities produce [org.treeWare.elasticsearch.document.DocumentOperation.Delete].
+ * - Keys-only (or empty) `DELETE` entities produce
+ * [org.treeWare.elasticsearch.document.DocumentOperation.Delete]. Any other
+ * `DELETE` entity produces an `Update` nulling its null-marked fields (and a
+ * missing document is tolerated), retaining the shell; `DELETE`-marked
+ * composition children produce their own operations.
+ * - Dropped compositions (null-marked sets) produce [DroppedSet] entries
+ * (delete-by-query targets), not bulk operations.
  * - Fields with null values are omitted from the source map.
  *
  * @param model The set-model (with `set` aux values) to be stored in Elasticsearch.
  * @param setEntityDelegates Single-value entity delegates (e.g. geo-point);
  * compositions with a registered delegate are encoded inline, others must not
  * appear (each entity instance is stored as its own document).
- * @return The document operations with deletes before creates and updates;
- * creates and updates are in model-traversal order.
+ * @return The document operations with deletes before creates and updates
+ * (creates and updates are in model-traversal order) plus the dropped sets.
  * @throws IllegalStateException if the set traversal reports errors.
  */
 fun createDocumentRequests(
     model: EntityModel,
     setEntityDelegates: EntityDelegateRegistry<SetEntityDelegate>? = null
-): List<DocumentOperation> {
+): DocumentRequests {
     val setDelegate = ElasticsearchSetDelegate(setEntityDelegates)
     when (val response = org.treeWare.model.operator.set(model, setDelegate, setEntityDelegates)) {
         Response.Success -> Unit
@@ -47,5 +64,5 @@ fun createDocumentRequests(
         is Response.ErrorModel -> throw IllegalStateException("Unable to generate document requests")
         is Response.Model -> throw IllegalStateException("Unable to generate document requests")
     }
-    return setDelegate.operations
+    return DocumentRequests(setDelegate.operations, setDelegate.droppedSets)
 }
