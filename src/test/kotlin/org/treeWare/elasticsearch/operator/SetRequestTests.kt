@@ -12,6 +12,7 @@ import org.treeWare.model.core.PrimitiveModel
 import org.treeWare.model.core.SetFieldModel
 import org.treeWare.model.core.SingleFieldModel
 import org.treeWare.model.decodeJsonStringIntoEntity
+import org.treeWare.model.decoder.stateMachine.MultiAuxDecodingStateMachineFactory
 import org.treeWare.model.operator.EntityDelegateRegistry
 import org.treeWare.model.operator.GetEntityDelegate
 import org.treeWare.model.operator.GetOperatorId
@@ -20,14 +21,19 @@ import org.treeWare.model.operator.SetEntityDelegate
 import org.treeWare.model.operator.SetOperatorId
 import org.treeWare.model.operator.difference
 import org.treeWare.model.operator.equals
+import org.treeWare.model.operator.set.aux.SET_AUX_NAME
 import org.treeWare.model.operator.set.aux.SetAux
+import org.treeWare.model.operator.set.aux.SetAuxStateMachine
 import org.treeWare.model.operator.set.aux.setSetAux
+import org.treeWare.model.operator.validateSet
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private const val CLARK_ID = "cc477201-48ec-4367-83a4-7fdbd92f8a6f"
+
+private val auxDecodingFactory = MultiAuxDecodingStateMachineFactory(SET_AUX_NAME to { SetAuxStateMachine(it) })
 
 /**
  * Focused set-request tests for `Difference#toSetRequest()` output (issue #2).
@@ -217,11 +223,111 @@ class SetRequestTests {
         assertEquals("new", stringField(keyedChild, "name"), "Changed single-composition key was not applied")
     }
 
+    @Test
+    fun `explicit subtree delete retains shells`() {
+        // The pre-0.5.5.0 explicit subtree-delete shape (every entity marked
+        // `delete`, keys-only leaves) is still accepted by `validateSet`.
+        // Keys-only entities are removed whole, but every entity that names
+        // children is only field-deleted, so branch shells are retained
+        // (mirroring `InMemorySetDelegate`, which never prunes).
+        val seed = decodeTree(
+            """
+            |{
+            |  "name": "Super Heroes",
+            |  "persons": [
+            |    {
+            |      "id": "$CLARK_ID",
+            |      "first_name": "Clark",
+            |      "last_name": "Kent",
+            |      "is_hero": true,
+            |      "keyless": {
+            |        "name": "k",
+            |        "keyed_child": {
+            |          "name": "old",
+            |          "other": 1
+            |        },
+            |        "keyless_child": {
+            |          "name": "c"
+            |        }
+            |      }
+            |    }
+            |  ]
+            |}
+            """.trimMargin()
+        )
+        val request = decodeRequest(
+            """
+            |{
+            |  "set_": "delete",
+            |  "persons": [
+            |    {
+            |      "set_": "delete",
+            |      "id": "$CLARK_ID",
+            |      "keyless": {
+            |        "set_": "delete",
+            |        "keyed_child": {
+            |          "set_": "delete",
+            |          "name": "old"
+            |        },
+            |        "keyless_child": {
+            |          "set_": "delete"
+            |        }
+            |      }
+            |    }
+            |  ]
+            |}
+            """.trimMargin()
+        )
+        assertTrue(validateSet(request).isEmpty(), "Explicit subtree delete must be valid")
+
+        val transport = InMemoryElasticsearchTransport()
+        val client = ElasticsearchClient(transport)
+        setSetAux(seed, SetAux.CREATE)
+        assertEquals(Response.Success, set(seed, client, setEntityDelegates = setDelegates))
+        assertEquals(Response.Success, set(request, client, setEntityDelegates = setDelegates))
+
+        val response = MutableEntityModel(addressBookRootEntityMeta, null)
+        assertEquals(Response.Success, get("*:*", client, response, getEntityDelegates = getDelegates))
+        val expected = decodeTree(
+            """
+            |{
+            |  "name": "Super Heroes",
+            |  "persons": [
+            |    {
+            |      "id": "$CLARK_ID",
+            |      "first_name": "Clark",
+            |      "last_name": "Kent",
+            |      "is_hero": true,
+            |      "keyless": {
+            |        "name": "k"
+            |      }
+            |    }
+            |  ]
+            |}
+            """.trimMargin()
+        )
+        assertTrue(equals(expected, response), "Response differs from expected")
+        val keyless = (findPerson(response, CLARK_ID).getField("keyless") as SingleFieldModel).value as EntityModel
+        assertNull(keyless.getField("keyed_child"), "Explicitly deleted keyed child survived")
+        assertNull(keyless.getField("keyless_child"), "Explicitly deleted keyless child survived")
+        assertEquals("k", stringField(keyless, "name"), "Keyless shell must be retained")
+    }
+
     // Helpers
 
     private fun decodeTree(json: String): MutableEntityModel {
         val tree = addressBookRootEntityFactory(null)
         decodeJsonStringIntoEntity(json, entity = tree)
+        return tree
+    }
+
+    private fun decodeRequest(json: String): MutableEntityModel {
+        val tree = addressBookRootEntityFactory(null)
+        decodeJsonStringIntoEntity(
+            json,
+            multiAuxDecodingStateMachineFactory = auxDecodingFactory,
+            entity = tree
+        )
         return tree
     }
 
