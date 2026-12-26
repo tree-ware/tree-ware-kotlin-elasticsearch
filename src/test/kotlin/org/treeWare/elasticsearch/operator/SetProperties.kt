@@ -9,6 +9,7 @@ import io.kotest.property.arbitrary.arbitrary
 import io.kotest.property.checkAll
 import kotlinx.coroutines.test.runTest
 import org.treeWare.elasticsearch.document.DocumentOperation
+import org.treeWare.elasticsearch.operator.DocumentRequests
 import org.treeWare.elasticsearch.testutil.FakeElasticsearchTransport
 import org.treeWare.elasticsearch.testutil.decodeSetModel
 import org.treeWare.elasticsearch.testutil.elasticsearchException
@@ -93,7 +94,7 @@ class SetProperties {
             transport.bulkHandler = failingBulkHandler(statuses, reasons)
             val client = ElasticsearchClient(transport)
             val model = decodeSetModel("es_set_mixed.json")
-            val operations = createDocumentRequests(model)
+            val operations = createDocumentRequests(model).operations
             val response = set(model, client)
 
             val failedIndices = operations.indices.filter { statuses[it % statuses.size] >= 400 }
@@ -183,7 +184,7 @@ class SetProperties {
     fun `models without set aux produce no operations and no requests`() = runTest {
         // `addressBookTrees` generates aux-free trees covering every field type.
         checkAll(iterations = 20, addressBookTrees()) { tree ->
-            assertEquals(emptyList(), createDocumentRequests(tree))
+            assertEquals(DocumentRequests(emptyList(), emptyList()), createDocumentRequests(tree))
             val transport = FakeElasticsearchTransport()
             assertEquals(Response.Success, set(tree, ElasticsearchClient(transport)))
             assertEquals(emptyList(), transport.requests)

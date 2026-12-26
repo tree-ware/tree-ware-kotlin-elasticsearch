@@ -20,7 +20,7 @@ class SetTests {
             "es_set_create_keyless.json",
             "es_set_mixed.json"
         ).forEach { inputFile ->
-            val operations = createDocumentRequests(decodeSetModel(inputFile))
+            val operations = createDocumentRequests(decodeSetModel(inputFile)).operations
             val firstNonDelete = operations.indexOfFirst { it !is DocumentOperation.Delete }
             val lastDelete = operations.indexOfLast { it is DocumentOperation.Delete }
             assertTrue(

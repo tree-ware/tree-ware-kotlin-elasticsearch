@@ -87,7 +87,7 @@ class DelegateTests {
 
     @Test
     fun `set with delegates stores geo-point inline and skips point document`() {
-        val operations = createDocumentRequests(decodeSetModel("es_set_create.json"), setEntityDelegates)
+        val operations = createDocumentRequests(decodeSetModel("es_set_create.json"), setEntityDelegates).operations
 
         // The point entity is never visited as an entity, so no point document is generated.
         assertTrue(
@@ -105,7 +105,7 @@ class DelegateTests {
 
     @Test
     fun `set without delegates still generates a separate point document`() {
-        val operations = createDocumentRequests(decodeSetModel("es_set_create.json"))
+        val operations = createDocumentRequests(decodeSetModel("es_set_create.json")).operations
 
         val point = operations.filterIsInstance<DocumentOperation.Create>()
             .single { it.index == GEO_POINT_INDEX }
@@ -135,7 +135,7 @@ class DelegateTests {
 
     @Test
     fun `set stores composition-key leaves under fully-qualified names`() {
-        val operations = createDocumentRequests(decodeSetModel("es_set_create.json"))
+        val operations = createDocumentRequests(decodeSetModel("es_set_create.json")).operations
 
         val cityInfo = operations.filterIsInstance<DocumentOperation.Create>()
             .single { it.index == CITY_INFO_INDEX }

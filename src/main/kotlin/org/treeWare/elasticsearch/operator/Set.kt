@@ -4,8 +4,11 @@ import co.elastic.clients.elasticsearch.ElasticsearchClient
 import co.elastic.clients.elasticsearch._types.ElasticsearchException
 import co.elastic.clients.elasticsearch.core.BulkRequest
 import co.elastic.clients.elasticsearch.core.BulkResponse
+import co.elastic.clients.elasticsearch.core.DeleteByQueryRequest
+import co.elastic.clients.elasticsearch.core.DeleteByQueryResponse
 import co.elastic.clients.elasticsearch.core.bulk.BulkOperation
 import co.elastic.clients.elasticsearch.core.bulk.UpdateOperation
+import co.elastic.clients.elasticsearch._types.query_dsl.Query
 import co.elastic.clients.json.JsonData
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.lighthousegames.logging.logging
@@ -13,6 +16,8 @@ import org.treeWare.elasticsearch.document.DocumentOperation
 import org.treeWare.elasticsearch.document.DocumentOperation.Create
 import org.treeWare.elasticsearch.document.DocumentOperation.Delete
 import org.treeWare.elasticsearch.document.DocumentOperation.Update
+import org.treeWare.elasticsearch.document.DroppedSet
+import org.treeWare.elasticsearch.index.ENTITY_PATH_FIELD_NAME
 import org.treeWare.model.core.EntityModel
 import org.treeWare.model.operator.ElementModelError
 import org.treeWare.model.operator.EntityDelegateRegistry
@@ -25,13 +30,16 @@ private val logger = logging()
 private val sourceMapper = ObjectMapper()
 
 /**
- * Writes a set-model to Elasticsearch with a single `_bulk` request,
- * mirroring MySQL `set` (which issues all set-commands over one connection).
+ * Writes a set-model to Elasticsearch, mirroring MySQL `set` (which issues
+ * all set-commands over one connection).
  *
- * Document operations come from [createDocumentRequests]: one per entity
- * instance, with the document `_id` set to the entity path. They arrive
- * ordered (deletes before creates and updates); creates and updates keep
- * model-traversal order.
+ * Document operations come from [createDocumentRequests]: one bulk operation
+ * per entity instance, with the document `_id` set to the entity path. They
+ * arrive ordered (deletes before creates and updates); creates and updates
+ * keep model-traversal order. Dropped compositions and nested members without
+ * identity (delete-by-query targets) are removed after the `_bulk` request,
+ * so members with their own DELETE operations are gone first and only
+ * identity-less leftovers remain to be matched by path prefix.
  *
  * - A model with no set-aux values produces no operations: returns
  * [Response.Success] without issuing any request.
@@ -47,8 +55,8 @@ private val sourceMapper = ObjectMapper()
  * failures propagate as exceptions.
  *
  * @param model The set-model (with `set` aux values) to be stored in Elasticsearch.
- * @param client Elasticsearch client used to issue the bulk request.
- * @param logRequests When true, each bulk operation is logged before it is issued.
+ * @param client Elasticsearch client used to issue the requests.
+ * @param logRequests When true, each request is logged before it is issued.
  * @param setEntityDelegates Single-value entity delegates (e.g. geo-point).
  * @throws IllegalStateException if document-request generation fails.
  */
@@ -58,23 +66,86 @@ fun set(
     logRequests: Boolean = false,
     setEntityDelegates: EntityDelegateRegistry<SetEntityDelegate>? = null
 ): Response {
-    val operations = createDocumentRequests(model, setEntityDelegates)
-    if (operations.isEmpty()) return Response.Success
-    val bulkRequest = toBulkRequest(operations)
-    if (logRequests) operations.forEach { logger.info { "Bulk operation: ${describeOperation(it)}" } }
+    val requests = createDocumentRequests(model, setEntityDelegates)
+    val operations = requests.operations
+    if (operations.isNotEmpty()) {
+        val bulkRequest = toBulkRequest(operations)
+        if (logRequests) operations.forEach { logger.info { "Bulk operation: ${describeOperation(it)}" } }
+        try {
+            val bulkResponse = client.bulk(bulkRequest)
+            val bulkResult = toSetResponse(operations, bulkResponse)
+            if (bulkResult != Response.Success) return bulkResult
+        } catch (e: ElasticsearchException) {
+            val status = e.status()
+            logger.error { "Bulk request failed with status $status" }
+            val reason = e.error()?.reason()?.takeIf { it.isNotBlank() } ?: "status $status"
+            return bulkRequestError(status, reason)
+        } catch (e: IOException) {
+            logger.error { "Exception for bulk request with ${operations.size} operations" }
+            val reason = e.message?.takeIf { it.isNotBlank() } ?: "transport error"
+            return bulkRequestError(null, reason)
+        }
+    }
+    // Dropped compositions (and nested members of whole-deleted entities) are
+    // removed after the bulk request: members with their own DELETE operations
+    // are already gone (their `_id` deletes succeed), so only members with no
+    // identity in this request remain to be matched by path prefix.
+    requests.droppedSets.forEach { droppedSet ->
+        toDeleteByQueryResponse(droppedSet, client, logRequests)?.let { return it }
+    }
+    return Response.Success
+}
+
+/**
+ * Issues a delete-by-query request removing the member documents of a
+ * dropped composition set. Returns null on success, else the error response.
+ */
+private fun toDeleteByQueryResponse(
+    droppedSet: DroppedSet,
+    client: ElasticsearchClient,
+    logRequests: Boolean
+): Response.ErrorList? {
+    if (logRequests) logger.info {
+        "Delete by query indices=${droppedSet.indices} path_prefix=${droppedSet.pathPrefix}"
+    }
+    val request = DeleteByQueryRequest.of { builder ->
+        builder.index(droppedSet.indices)
+        builder.query(Query.of { query ->
+            query.prefix { prefix ->
+                prefix.field(ENTITY_PATH_FIELD_NAME).value(droppedSet.pathPrefix)
+            }
+        })
+        builder
+    }
     try {
-        val bulkResponse = client.bulk(bulkRequest)
-        return toSetResponse(operations, bulkResponse)
+        val response = client.deleteByQuery(request)
+        return toDroppedSetResponse(droppedSet, response)
     } catch (e: ElasticsearchException) {
         val status = e.status()
-        logger.error { "Bulk request failed with status $status" }
+        logger.error { "Delete-by-query request failed with status $status" }
         val reason = e.error()?.reason()?.takeIf { it.isNotBlank() } ?: "status $status"
         return bulkRequestError(status, reason)
     } catch (e: IOException) {
-        logger.error { "Exception for bulk request with ${operations.size} operations" }
+        logger.error { "Exception for delete-by-query with prefix ${droppedSet.pathPrefix}" }
         val reason = e.message?.takeIf { it.isNotBlank() } ?: "transport error"
         return bulkRequestError(null, reason)
     }
+}
+
+/** Maps a delete-by-query response to null on success, else an error list. */
+private fun toDroppedSetResponse(droppedSet: DroppedSet, response: DeleteByQueryResponse): Response.ErrorList? {
+    val failures = response.failures()
+    if (failures.isEmpty()) return null
+    val errorCode =
+        if (failures.any { errorCodeForStatus(it.status()) == ErrorCode.SERVER_ERROR }) ErrorCode.SERVER_ERROR
+        else ErrorCode.CLIENT_ERROR
+    return Response.ErrorList(
+        errorCode,
+        failures.map {
+            val reason = it.cause()?.reason()?.takeIf { reason -> reason.isNotBlank() } ?: "status ${it.status()}"
+            ElementModelError(droppedSet.pathPrefix, "unable to delete by query: $reason")
+        }
+    )
 }
 
 /**
@@ -116,6 +187,10 @@ private fun toSetResponse(operations: List<DocumentOperation>, bulkResponse: Bul
         val status = item.status()
         // A failed item always carries an error cause; the status check is a backstop.
         if (cause == null && status < 400) return@mapIndexedNotNull null
+        // Field-level DELETEs tolerate missing documents (deleting a missing
+        // entity is a no-op success in the core `set()` operator).
+        val operation = operations.getOrNull(index)
+        if (operation is Update && operation.tolerateMissing && status == 404) return@mapIndexedNotNull null
         val reason = cause?.reason()?.takeIf { it.isNotBlank() } ?: "status $status"
         // `_id` is the entity path, so item ids already identify the failed instances.
         val path = item.id() ?: operations.getOrNull(index)?.entityPath.orEmpty()
